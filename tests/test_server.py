@@ -71,3 +71,13 @@ def test_tokens_are_scoped_to_the_room(client):
     t = client.post("/api/token", json={"name": "Kari", "room": "standup"}).json()
     assert t["room"] == "standup" and t["identity"].startswith("kari-")
     asyncio.run(asyncio.sleep(0))
+
+
+def test_stopping_a_terminal_session_is_refused_honestly(client, monkeypatch):
+    from parley.server.app import AGENT_TOKEN
+    from parley.sessions.models import Session, Status
+
+    app = client.app
+    app.state.manager.sessions["ext"] = Session(id="ext", source="claude-code", title="Terminal job", status=Status.WORKING)
+    r = client.post("/api/sessions/ext/stop", headers={"x-parley-agent": AGENT_TOKEN})
+    assert r.status_code == 409 and "terminal" in r.json()["detail"]

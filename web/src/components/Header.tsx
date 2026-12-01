@@ -1,6 +1,7 @@
-import { Check, Link2, Users } from "lucide-react";
+import { Check, Link2, ShieldAlert, Users } from "lucide-react";
 import { useState } from "react";
 import { useCall } from "../lib/call";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../lib/store";
 
 export function Logo() {
@@ -36,6 +37,8 @@ export function Header() {
   };
 
   const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  const focus = useStore((s) => s.focus);
+  const waiting = useStore(useShallow((s) => Object.values(s.sessions).filter((x) => x.pending_approval)));
 
   return (
     <header className="topbar">
@@ -44,6 +47,11 @@ export function Header() {
         <Users size={13} /> {room}
       </span>
       {config?.demo && <span className="chip chip-demo">demo sessions</span>}
+      {waiting.length > 0 && (
+        <button className="chip chip-approval" onClick={() => focus(waiting[0]!.id)} title="Jump to the session waiting for you">
+          <ShieldAlert size={13} /> {waiting.length} approval{waiting.length > 1 ? "s" : ""} waiting
+        </button>
+      )}
       <span className="topbar-spacer" />
       <span className={`conn${connected ? " ok" : ""}`} title={connected ? "Live updates connected" : "Reconnecting to the Parley server"}>
         <span className="conn-dot" /> {connected ? "live" : "reconnecting"}

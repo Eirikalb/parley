@@ -191,7 +191,8 @@ def create_app() -> FastAPI:
     @app.post("/api/sessions/{sid}/stop")
     async def stop(sid: str, request: Request):
         require_host(request)
-        await manager.stop_session(sid)
+        if not await manager.stop_session(sid):
+            raise HTTPException(409, "Parley isn't driving that session (it runs in a terminal), so it can't stop it.")
         return {"ok": True}
 
     @app.post("/api/sessions/{sid}/approval")

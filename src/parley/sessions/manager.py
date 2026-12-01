@@ -181,12 +181,16 @@ class SessionManager:
         )
         return run
 
-    async def stop_session(self, sid: str) -> None:
+    async def stop_session(self, sid: str) -> bool:
+        """Interrupt a session. False when Parley doesn't drive it (e.g. it runs in a terminal)."""
         s = self._require(sid)
         if s.source == "demo" and self.demo:
             await self.demo.interrupt(s.id)
-        elif run := self.runs.get(s.id):
+            return True
+        if run := self.runs.get(s.id):
             await run.interrupt()
+            return True
+        return False
 
     async def resolve_approval(self, sid: str, approval_id: str, allow: bool, by: str) -> bool:
         s = self._require(sid)

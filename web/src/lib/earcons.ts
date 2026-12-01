@@ -3,9 +3,14 @@
 
 let ctx: AudioContext | null = null;
 let enabled = localStorage.getItem("parley.earcons") !== "off";
+// Browsers only allow audio after a gesture; stay silent until the first click or key.
+let unlocked = false;
+const unlock = () => (unlocked = true);
+window.addEventListener("pointerdown", unlock, { once: true });
+window.addEventListener("keydown", unlock, { once: true });
 
 function audio(): AudioContext | null {
-  if (!enabled) return null;
+  if (!enabled || !unlocked) return null;
   ctx = ctx ?? new AudioContext();
   if (ctx.state === "suspended") void ctx.resume();
   return ctx;

@@ -6,7 +6,7 @@ import { useStore } from "../lib/store";
 import type { Decision, Session, SessionEvent } from "../types";
 import { ArtifactView } from "./ArtifactView";
 import { DecisionCard } from "./Feed";
-import { Empty, SourceIcon, StatusPill, Verified } from "./ui";
+import { Empty, shownStatus, SourceIcon, StatusPill, Verified } from "./ui";
 
 export function Stage() {
   const focusId = useStore((s) => s.focusId);
@@ -68,14 +68,14 @@ function StageHeader({ s }: { s: Session }) {
     <header className="stage-head">
       <div className="stage-title-row">
         <h1 className="stage-title">{s.title}</h1>
-        <StatusPill status={s.status} />
+        <StatusPill status={shownStatus(s)} />
         <Verified s={s} />
       </div>
       <div className="stage-meta">
         <SourceIcon source={s.source} />
         {s.repo && <span className="mono">{s.repo}</span>}
         {s.branch && <span className="mono dim">{s.branch}</span>}
-        <span className="dim">· {s.status_reason}</span>
+        <span className="dim reason" title={s.status_reason}>· {s.status_reason}</span>
         {s.cost_usd != null && <span className="dim">· ${s.cost_usd.toFixed(2)}</span>}
         <span className="dim">· {ago(s.last_activity)} ago</span>
       </div>
@@ -86,7 +86,7 @@ function StageHeader({ s }: { s: Session }) {
         <button className="btn btn-ghost btn-sm" onClick={() => show("transcript")} disabled={busy === "transcript"}>
           <ScrollText size={14} /> Transcript
         </button>
-        {isHost && s.status === "working" && (
+        {isHost && s.status === "working" && (s.managed || s.source === "demo") && (
           <button className="btn btn-ghost btn-sm danger" onClick={() => api.stop(s.id)}>
             <Octagon size={14} /> Stop
           </button>

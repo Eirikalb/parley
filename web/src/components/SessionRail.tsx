@@ -4,7 +4,7 @@ import { ago, firstLine } from "../lib/format";
 import { sortSessions, useStore } from "../lib/store";
 import type { Session } from "../types";
 import { NewSession } from "./NewSession";
-import { Empty, SourceIcon, StatusDot, Verified } from "./ui";
+import { Empty, shownStatus, SourceIcon, StatusDot, Verified } from "./ui";
 
 const GROUPS: { key: string; label: string; match: (s: Session) => boolean }[] = [
   { key: "needs", label: "Needs you", match: (s) => s.status === "waiting" || s.status === "error" || s.status === "stalled" || s.attention >= 0.6 },
@@ -68,9 +68,9 @@ function SessionCard({ s, active, onClick }: { s: Session; active: boolean; onCl
       ? s.status_reason || s.last_tool
       : firstLine(s.last_assistant || s.status_reason, 110);
   return (
-    <button className={`card status-${s.status}${active ? " active" : ""}`} onClick={onClick} data-id={s.id}>
+    <button className={`card status-${shownStatus(s)}${active ? " active" : ""}`} onClick={onClick} data-id={s.id}>
       <div className="card-top">
-        <StatusDot status={s.status} />
+        <StatusDot status={shownStatus(s)} />
         <span className="card-title">{s.title}</span>
         <span className="card-ago">{ago(s.last_activity)}</span>
       </div>

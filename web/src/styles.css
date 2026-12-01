@@ -100,6 +100,7 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
   border: 1px solid var(--line-2); color: var(--text-2); font-size: 12px;
 }
 .chip-jev { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
+.chip-approval { background: color-mix(in srgb, var(--amber) 14%, transparent); border-color: color-mix(in srgb, var(--amber) 50%, transparent); color: var(--amber); font-weight: 600; cursor: pointer; }
 .chip-demo { border-color: color-mix(in srgb, var(--amber) 50%, transparent); color: var(--amber); }
 .conn { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
 .conn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
@@ -189,6 +190,7 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 .stage-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .stage-title { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
 .stage-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12.5px; color: var(--text-2); }
+.stage-meta .reason { max-width: 520px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-actions { display: flex; gap: 6px; margin-top: 12px; }
 .tabs { display: flex; align-items: center; gap: 2px; padding: 0 20px; border-bottom: 1px solid var(--line); }
 .tab { display: inline-flex; align-items: center; gap: 6px; padding: 10px 10px; border: 0; background: transparent; color: var(--dim); font-weight: 550; border-bottom: 2px solid transparent; margin-bottom: -1px; position: relative; }

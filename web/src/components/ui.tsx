@@ -12,6 +12,11 @@ export const STATUS_LABEL: Record<Status, string> = {
   stalled: "Stalled",
 };
 
+/** A session that finished its turn by asking you something is, to you, waiting. */
+export function shownStatus(s: Session): Status {
+  return s.status === "idle" && s.attention >= 0.6 ? "waiting" : s.status;
+}
+
 export function StatusDot({ status }: { status: Status }) {
   return <span className={`dot dot-${status}`} aria-hidden />;
 }
