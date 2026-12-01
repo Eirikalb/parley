@@ -96,6 +96,8 @@ flowchart LR
 
 `uv run parley up --share` binds to your network and prints a link. Anyone who opens it joins the same LiveKit room. They hear Parley, see the same sessions and screen, and can take the floor to talk to it.
 
+Sharing shows your sessions to everyone with the link: titles, transcripts, diffs. Only share on a network you trust.
+
 Everything that can change code on your machine is **host-only**: starting sessions, steering them, approving tool calls and saving keys. Requests are host requests only when they come from the machine itself; guests get a clear "only the host can do that". Reads (Read, Grep, Glob and similar) pass without asking. Edits and shell commands ask, unless you set `PARLEY_PERMISSION_MODE=acceptEdits`. Pending approvals never time out into a yes.
 
 ## Configuration

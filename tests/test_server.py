@@ -81,3 +81,9 @@ def test_stopping_a_terminal_session_is_refused_honestly(client, monkeypatch):
     app.state.manager.sessions["ext"] = Session(id="ext", source="claude-code", title="Terminal job", status=Status.WORKING)
     r = client.post("/api/sessions/ext/stop", headers={"x-parley-agent": AGENT_TOKEN})
     assert r.status_code == 409 and "terminal" in r.json()["detail"]
+
+
+def test_guests_cannot_pull_files(client):
+    r = client.post("/api/artifacts", json={"kind": "file", "session_id": "demo_auth", "path": "package.json"})
+    assert r.status_code == 403
+    assert client.post("/api/artifacts", json={"kind": "diff", "session_id": "demo_auth"}).status_code == 200

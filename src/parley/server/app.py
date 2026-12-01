@@ -244,7 +244,9 @@ def create_app() -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/artifacts")
-    async def show(body: ShowBody):
+    async def show(body: ShowBody, request: Request):
+        if body.kind == "file":
+            require_host(request)  # guests see what's shown, but can't pull arbitrary files
         try:
             art = await manager.show(body.kind, body.session_id, body.by, body.path)
         except (KeyError, ValueError) as e:
