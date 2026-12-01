@@ -413,7 +413,7 @@ class Announcer:
 server = AgentServer(num_idle_processes=1)
 
 
-@server.rtc_session()
+@server.rtc_session(agent_name="parley")  # explicit dispatch: see ensure_agent in server/app.py
 async def entrypoint(ctx: JobContext) -> None:
     settings = load_settings()
     api = ParleyAPI(settings.server_url)

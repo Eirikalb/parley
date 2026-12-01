@@ -23,6 +23,7 @@ export const api = {
   config: () => req<Config>("/api/config"),
   saveKeys: (keys: Record<string, string>) => post<{ written: string[] }>("/api/config/keys", keys),
   token: (name: string, room: string) => post<{ token: string; identity: string; room: string }>("/api/token", { name, room }),
+  summon: (room: string) => post<{ agent: string }>("/api/agent/summon", { name: "summon", room }),
   session: (id: string) => req<{ session: Session; events: SessionEvent[] }>(`/api/sessions/${encodeURIComponent(id)}`),
   send: (id: string, text: string, by: string, check = true) =>
     post<{ forwarded: boolean; stance?: string; decision?: Decision }>(`/api/sessions/${encodeURIComponent(id)}/message`, {

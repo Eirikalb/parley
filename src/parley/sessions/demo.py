@@ -165,3 +165,70 @@ class DemoSource:
     async def interrupt(self, sid: str) -> None:
         await self.update(sid, {"status": Status.IDLE, "status_reason": "interrupted"})
         await self.emit(SessionEvent(session_id=sid, kind="note", text="Interrupted from Parley."))
+
+
+DEMO_DIFFS = {
+    "demo_auth": """# acme-web · auth/cookies
+
+ src/auth/session.ts        | 38 ++++++++++++++++++++++----------------
+ src/auth/refresh.ts        | 12 +++++++-----
+ src/api/middleware/auth.ts |  9 +++++----
+ 3 files changed, 34 insertions(+), 25 deletions(-)
+
+diff --git a/src/auth/session.ts b/src/auth/session.ts
+--- a/src/auth/session.ts
++++ b/src/auth/session.ts
+@@ -1,22 +1,28 @@
+-const TOKEN_KEY = "acme.session";
++import { serialize } from "cookie";
++
++const COOKIE = "__Host-acme_session";
++const MAX_AGE = 60 * 60 * 8;
+
+-export function saveSession(token: string) {
+-  localStorage.setItem(TOKEN_KEY, token);
++export function sessionCookie(token: string) {
++  return serialize(COOKIE, token, {
++    httpOnly: true,
++    secure: true,
++    sameSite: "lax",
++    path: "/",
++    maxAge: MAX_AGE,
++  });
+ }
+
+-export function readSession(): string | null {
+-  return localStorage.getItem(TOKEN_KEY);
+-}
++// The browser never sees the token now; the API reads it from the cookie.
++export const readSession = (cookies: Record<string, string>) => cookies[COOKIE] ?? null;
+""",
+    "demo_flaky": """# acme-web · fix/checkout-flake
+
+diff --git a/e2e/checkout.spec.ts b/e2e/checkout.spec.ts
+--- a/e2e/checkout.spec.ts
++++ b/e2e/checkout.spec.ts
+@@ -18,7 +18,9 @@ test("pays with a saved card", async ({ page }) => {
+   await page.goto("/checkout");
+   await page.getByLabel("Saved card").check();
+-  await page.getByRole("button", { name: "Pay" }).click();
++  const stripe = page.frameLocator('iframe[name^="__privateStripeFrame"]');
++  await stripe.locator("[data-ready=true]").waitFor();
++  await page.getByRole("button", { name: "Pay" }).click();
+   await expect(page.getByText("Payment received")).toBeVisible();
+ });
+""",
+    "demo_copy": """# acme-site · copy/pricing
+
+diff --git a/content/pricing.mdx b/content/pricing.mdx
+--- a/content/pricing.mdx
++++ b/content/pricing.mdx
+@@ -3,9 +3,10 @@
+-## Simple pricing for every team
++## Free until you outgrow it
+
+-Start free. Upgrade when you need more.
++The free plan includes 3 projects, 10,000 events a month and 7 days of history.
++Go over and we'll email you first; nothing stops working.
+""",
+}

@@ -20,7 +20,7 @@ from ..jev.client import JevClient
 from ..jev.decisions import triage
 from ..server.hub import Hub
 from . import claude_code
-from .demo import DemoSource, seed_sessions
+from .demo import DEMO_DIFFS, DemoSource, seed_sessions
 from .models import Artifact, Decision, Recap, Session, SessionEvent, Status, now_ms
 
 log = logging.getLogger("parley.sessions")
@@ -209,7 +209,9 @@ class SessionManager:
 
     async def show(self, kind: str, sid: str | None, by: str, path: str | None = None) -> Artifact:
         s = self._require(sid) if sid else None
-        if kind == "diff" and s:
+        if kind == "diff" and s and s.source == "demo":
+            art = Artifact(kind="diff", title=f"Changes in {s.repo}", session_id=s.id, content=DEMO_DIFFS.get(s.id, ""), language="diff")
+        elif kind == "diff" and s:
             art = await diff_artifact(s)
         elif kind == "file" and s and path:
             art = file_artifact(s, path)

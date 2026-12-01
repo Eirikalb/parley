@@ -22,6 +22,7 @@ interface Call {
   toggleQuiet: () => Promise<void>;
   takeFloor: () => Promise<void>;
   stopTalking: () => Promise<void>;
+  type: (text: string) => Promise<void>;
 }
 
 const CallCtx = createContext<Call | null>(null);
@@ -123,6 +124,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
     await rpc("parley.interrupt");
   }, [rpc]);
 
+  // Typing to Parley: the agent treats lk.chat text like speech from whoever has the floor.
+  const type = useCallback(
+    async (text: string) => {
+      await takeFloor();
+      await room.localParticipant.sendText(text, { topic: "lk.chat" });
+    },
+    [room, takeFloor],
+  );
+
   // When the agent arrives after us, claim the floor if nobody else is talking to it.
   useEffect(() => {
     const onJoin = (p: RemoteParticipant) => {
@@ -168,7 +178,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => () => void room.disconnect(), [room]);
 
-  const value: Call = { room, state, error, micOn, ptt, quiet, identity, join, leave, setMic, setPtt, toggleQuiet, takeFloor, stopTalking };
+  const value: Call = { room, state, error, micOn, ptt, quiet, identity, join, leave, setMic, setPtt, toggleQuiet, takeFloor, stopTalking, type };
   return (
     <RoomContext.Provider value={room}>
       <CallCtx.Provider value={value}>{children}</CallCtx.Provider>

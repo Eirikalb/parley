@@ -8,6 +8,7 @@ import {
 } from "@livekit/components-react";
 import { BellOff, Hand, Mic, MicOff, PhoneOff, Radio, Square, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { api } from "../lib/api";
 import { useCall } from "../lib/call";
 import { earcons } from "../lib/earcons";
 import { useStore } from "../lib/store";
@@ -94,10 +95,17 @@ function Live() {
           {call.quiet && <span className="chip">quiet</span>}
         </div>
         {agentLate && !va.agent && (
-          <div className="captions warn">The voice agent hasn't joined. Is it running? Check the terminal where you ran parley up.</div>
+          <div className="captions warn">
+            Parley hasn't joined.{" "}
+            <button className="linkish" onClick={() => api.summon(useStore.getState().room)}>
+              Call it in
+            </button>{" "}
+            or check the terminal where you ran parley up.
+          </div>
         )}
         {call.error && <div className="captions warn">{call.error}</div>}
         <Captions agentIdentity={va.agent?.identity} />
+        <TypeToParley />
       </div>
       <div className="dock-people">
         {humans.map((p) => (
@@ -171,5 +179,23 @@ function Captions({ agentIdentity }: { agentIdentity?: string }) {
         );
       })}
     </div>
+  );
+}
+
+function TypeToParley() {
+  const call = useCall();
+  const [text, setText] = useState("");
+  return (
+    <form
+      className="type-to"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!text.trim()) return;
+        void call.type(text.trim());
+        setText("");
+      }}
+    >
+      <input value={text} onChange={(e) => setText(e.target.value)} placeholder="…or type to Parley" aria-label="Type to Parley" />
+    </form>
   );
 }

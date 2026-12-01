@@ -31,6 +31,7 @@ from .hub import Hub
 log = logging.getLogger("parley.server")
 AGENT_TOKEN = secrets.token_urlsafe(24)  # shared with the agent process via env
 LOCAL = {"127.0.0.1", "::1", "localhost"}
+AGENT_NAME = "parley"  # the worker registers under this name; dispatch is explicit
 
 
 class SendBody(BaseModel):
@@ -128,6 +129,40 @@ def create_app() -> FastAPI:
         await hub.publish("config.changed", {"written": written})
         return {"written": written, "restart_agent": "GEMINI_API_KEY" in written}
 
+    async def ensure_agent(room: str) -> str:
+        """Make sure Parley is (or is about to be) in `room`.
+
+        LiveKit only auto-dispatches an agent when a room is created. If the room
+        already existed (a tab reconnected first, or the agent restarted), nobody
+        would ever arrive. So dispatch explicitly whenever no agent is present.
+        """
+        from livekit import api
+
+        s = manager.settings
+        http_url = s.livekit_url.replace("ws://", "http://").replace("wss://", "https://")
+        lk = api.LiveKitAPI(http_url, s.livekit_api_key, s.livekit_api_secret)
+        try:
+            try:
+                res = await lk.room.list_participants(api.ListParticipantsRequest(room=room))
+                if any(p.kind == api.ParticipantInfo.Kind.AGENT for p in res.participants):
+                    return "present"
+            except Exception:  # noqa: BLE001 - the room doesn't exist yet
+                pass
+            for d in await lk.agent_dispatch.list_dispatch(room_name=room):
+                if d.agent_name == AGENT_NAME:
+                    await lk.agent_dispatch.delete_dispatch(d.id, room)  # stale: its agent is gone
+            await lk.agent_dispatch.create_dispatch(api.CreateAgentDispatchRequest(agent_name=AGENT_NAME, room=room))
+            return "dispatched"
+        except Exception as e:  # noqa: BLE001 - never block a join on this
+            log.warning("could not dispatch the agent: %s", e)
+            return "unavailable"
+        finally:
+            await lk.aclose()
+
+    @app.post("/api/agent/summon")
+    async def summon(body: TokenBody):
+        return {"agent": await ensure_agent(body.room)}
+
     @app.post("/api/token")
     async def token(body: TokenBody):
         from livekit import api
@@ -145,7 +180,8 @@ def create_app() -> FastAPI:
             .with_ttl(timedelta(hours=8))
             .to_jwt()
         )
-        return {"token": jwt, "identity": identity, "room": body.room}
+        agent = await ensure_agent(body.room) if manager.settings.has_voice else "no-voice-key"
+        return {"token": jwt, "identity": identity, "room": body.room, "agent": agent}
 
     # ------------------------------------------------------------ sessions
     @app.get("/api/sessions")
