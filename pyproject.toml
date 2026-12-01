@@ -1,0 +1,46 @@
+[project]
+name = "parley"
+version = "0.1.0"
+description = "Talk to all your coding agents at once. A voice-first web app for orchestrating Claude Code (and Viktor) sessions, with an opinionated chief-of-staff on the line."
+authors = [{ name = "Eirik Albrektsen" }]
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "claude-agent-sdk>=0.2.189",
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "livekit-agents[google]>=1.9",
+    "livekit-api>=1.2.3",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "slack-sdk>=3.48.0",
+    "uvicorn[standard]>=0.55.0",
+    "websockets>=13",
+]
+
+[project.scripts]
+parley = "parley.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]

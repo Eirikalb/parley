@@ -1,0 +1,300 @@
+"""The Parley HTTP + WebSocket server.
+
+Everything that can change code on this machine (starting a session, steering
+one, approving a tool call) is host-only by default: it must come from this
+machine, not from a collaborator on the share link. Collaborators can listen,
+talk to the voice agent and watch; the agent itself runs on the host.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import secrets
+from datetime import timedelta
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .. import __version__
+from ..config import REPO_ROOT, load_settings, save_user_keys
+from ..jev.client import JevClient
+from ..jev.decisions import assess_instruction
+from ..sessions.manager import SessionManager
+from ..sessions.models import Decision
+from .hub import Hub
+
+log = logging.getLogger("parley.server")
+AGENT_TOKEN = secrets.token_urlsafe(24)  # shared with the agent process via env
+LOCAL = {"127.0.0.1", "::1", "localhost"}
+
+
+class SendBody(BaseModel):
+    text: str
+    by: str = "you"
+    check: bool = False  # run the instruction check before forwarding
+
+
+class StartBody(BaseModel):
+    cwd: str
+    prompt: str
+    title: str | None = None
+    by: str = "you"
+
+
+class ApprovalBody(BaseModel):
+    approval_id: str
+    allow: bool
+    by: str = "you"
+
+
+class ShowBody(BaseModel):
+    kind: str
+    session_id: str | None = None
+    path: str | None = None
+    by: str = "parley"
+
+
+class TokenBody(BaseModel):
+    name: str
+    room: str = "parley"
+
+
+class RecapBody(BaseModel):
+    room: str
+    text: str
+
+
+class DecisionBody(BaseModel):
+    decision: dict
+
+
+def create_app() -> FastAPI:
+    settings = load_settings()
+    hub = Hub()
+    jev = JevClient(settings.jev_api_key)
+    manager = SessionManager(settings, hub, jev)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await manager.start()
+        yield
+        await manager.stop()
+        await jev.close()
+
+    app = FastAPI(title="Parley", version=__version__, lifespan=lifespan)
+    app.state.manager = manager
+    app.state.settings = settings
+
+    def is_host(request: Request) -> bool:
+        if request.headers.get("x-parley-agent") == AGENT_TOKEN:
+            return True
+        client = request.client.host if request.client else ""
+        return client in LOCAL and "x-forwarded-for" not in request.headers
+
+    def require_host(request: Request) -> None:
+        if not is_host(request):
+            raise HTTPException(403, "Only the host can do that. Ask them on the call.")
+
+    # ------------------------------------------------------------ config
+    @app.get("/api/config")
+    async def config(request: Request):
+        s = manager.settings
+        return {
+            "version": __version__,
+            "livekit_url": _public_livekit_url(s.livekit_url, request),
+            "has_voice": s.has_voice,
+            "has_jev": s.has_jev,
+            "has_viktor": s.has_viktor,
+            "demo": s.demo,
+            "stance": s.stance,
+            "permission_mode": s.permission_mode,
+            "voice_model": s.voice_model,
+            "is_host": is_host(request),
+        }
+
+    @app.post("/api/config/keys")
+    async def set_keys(body: dict, request: Request):
+        require_host(request)
+        written = save_user_keys({k: str(v) for k, v in body.items()})
+        fresh = load_settings()
+        manager.settings.gemini_api_key = fresh.gemini_api_key
+        manager.settings.jev_api_key = fresh.jev_api_key
+        jev.api_key = fresh.jev_api_key
+        await hub.publish("config.changed", {"written": written})
+        return {"written": written, "restart_agent": "GEMINI_API_KEY" in written}
+
+    @app.post("/api/token")
+    async def token(body: TokenBody):
+        from livekit import api
+
+        s = manager.settings
+        identity = f"{_slug(body.name)}-{secrets.token_hex(3)}"
+        grant = api.VideoGrants(
+            room_join=True, room=body.room, can_publish=True, can_subscribe=True, can_publish_data=True
+        )
+        jwt = (
+            api.AccessToken(s.livekit_api_key, s.livekit_api_secret)
+            .with_identity(identity)
+            .with_name(body.name[:40] or "guest")
+            .with_grants(grant)
+            .with_ttl(timedelta(hours=8))
+            .to_jwt()
+        )
+        return {"token": jwt, "identity": identity, "room": body.room}
+
+    # ------------------------------------------------------------ sessions
+    @app.get("/api/sessions")
+    async def list_sessions():
+        return [s.model_dump(mode="json") for s in manager.list()]
+
+    @app.get("/api/sessions/{sid}")
+    async def get_session(sid: str):
+        s = manager.find(sid)
+        if not s:
+            raise HTTPException(404, "no such session")
+        return {
+            "session": s.model_dump(mode="json"),
+            "events": [e.model_dump(mode="json") for e in manager.recent_events(s.id, 80)],
+        }
+
+    @app.post("/api/sessions")
+    async def start_session(body: StartBody, request: Request):
+        require_host(request)
+        try:
+            s = await manager.start_session(body.cwd, body.prompt, body.by, body.title)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return s.model_dump(mode="json")
+
+    @app.post("/api/sessions/{sid}/message")
+    async def send(sid: str, body: SendBody, request: Request):
+        require_host(request)
+        s = manager.find(sid)
+        if not s:
+            raise HTTPException(404, "no such session")
+        if body.check:
+            stance, decision = await assess_instruction(jev, s, body.text)
+            await manager.record_decision(decision)
+            if stance != "proceed":
+                return {"forwarded": False, "stance": stance, "decision": decision.model_dump(mode="json")}
+        try:
+            s = await manager.send(s.id, body.text, body.by)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(500, f"could not send: {e}") from e
+        return {"forwarded": True, "session": s.model_dump(mode="json")}
+
+    @app.post("/api/sessions/{sid}/stop")
+    async def stop(sid: str, request: Request):
+        require_host(request)
+        await manager.stop_session(sid)
+        return {"ok": True}
+
+    @app.post("/api/sessions/{sid}/approval")
+    async def approval(sid: str, body: ApprovalBody, request: Request):
+        require_host(request)
+        ok = await manager.resolve_approval(sid, body.approval_id, body.allow, body.by)
+        if not ok:
+            raise HTTPException(409, "that approval is no longer pending")
+        return {"ok": True}
+
+    @app.post("/api/artifacts")
+    async def show(body: ShowBody):
+        try:
+            art = await manager.show(body.kind, body.session_id, body.by, body.path)
+        except (KeyError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        return art.model_dump(mode="json")
+
+    @app.post("/api/recaps")
+    async def recap(body: RecapBody, request: Request):
+        require_host(request)
+        r = await manager.add_recap(body.room, body.text)
+        return r.model_dump(mode="json")
+
+    @app.post("/api/decisions")
+    async def decision(body: DecisionBody, request: Request):
+        require_host(request)
+        await manager.record_decision(Decision.model_validate(body.decision))
+        return {"ok": True}
+
+    @app.post("/api/assess")
+    async def assess(body: SendBody, sid: str, request: Request):
+        require_host(request)
+        s = manager.find(sid)
+        if not s:
+            raise HTTPException(404, "no such session")
+        stance, decision = await assess_instruction(jev, s, body.text)
+        await manager.record_decision(decision)
+        return {"stance": stance, "decision": decision.model_dump(mode="json")}
+
+    @app.get("/api/snapshot")
+    async def snapshot():
+        return manager.snapshot()
+
+    @app.get("/api/health")
+    async def health():
+        return {"ok": True, "sessions": len(manager.sessions), "listeners": hub.listeners}
+
+    # ------------------------------------------------------------ live events
+    @app.websocket("/ws")
+    async def ws(socket: WebSocket):
+        await socket.accept()
+        q = hub.subscribe()
+        try:
+            await socket.send_json({"type": "snapshot", "payload": manager.snapshot()})
+            sender = asyncio.create_task(_pump(q, socket))
+            while True:
+                await socket.receive_text()  # keepalive / ignored
+        except WebSocketDisconnect:
+            pass
+        finally:
+            hub.unsubscribe(q)
+            with contextlib.suppress(Exception):
+                sender.cancel()
+
+    # ------------------------------------------------------------ web app
+    dist = REPO_ROOT / "web" / "dist"
+    if dist.exists():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+        @app.get("/{path:path}")
+        async def spa(path: str):
+            f = dist / path
+            if path and f.is_file() and Path(dist) in f.resolve().parents:
+                return FileResponse(f)
+            return FileResponse(dist / "index.html")
+    else:
+
+        @app.get("/")
+        async def no_web():
+            return JSONResponse(
+                {
+                    "hint": "The web app isn't built. Run `parley up` (it builds it) or `cd web && npm run dev`."
+                }
+            )
+
+    return app
+
+
+async def _pump(q: asyncio.Queue[str], socket: WebSocket) -> None:
+    while True:
+        msg = await q.get()
+        await socket.send_text(msg)
+
+
+def _slug(name: str) -> str:
+    return "".join(c if c.isalnum() else "-" for c in name.lower()).strip("-")[:24] or "guest"
+
+
+def _public_livekit_url(url: str, request: Request) -> str:
+    """A collaborator on the LAN can't reach 127.0.0.1; hand them the host's address instead."""
+    host = request.url.hostname or "127.0.0.1"
+    if host not in LOCAL:
+        for local in ("127.0.0.1", "localhost"):
+            url = url.replace(local, host)
+    return url

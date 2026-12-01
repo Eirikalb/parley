@@ -1,0 +1,39 @@
+import type { Artifact, Config, Decision, Session, SessionEvent } from "../types";
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* not json */
+    }
+    throw new Error(detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+const post = <T,>(path: string, body: unknown) => req<T>(path, { method: "POST", body: JSON.stringify(body) });
+
+export const api = {
+  config: () => req<Config>("/api/config"),
+  saveKeys: (keys: Record<string, string>) => post<{ written: string[] }>("/api/config/keys", keys),
+  token: (name: string, room: string) => post<{ token: string; identity: string; room: string }>("/api/token", { name, room }),
+  session: (id: string) => req<{ session: Session; events: SessionEvent[] }>(`/api/sessions/${encodeURIComponent(id)}`),
+  send: (id: string, text: string, by: string, check = true) =>
+    post<{ forwarded: boolean; stance?: string; decision?: Decision }>(`/api/sessions/${encodeURIComponent(id)}/message`, {
+      text,
+      by,
+      check,
+    }),
+  start: (cwd: string, prompt: string, by: string) => post<Session>("/api/sessions", { cwd, prompt, by }),
+  stop: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/stop`, {}),
+  approve: (id: string, approval_id: string, allow: boolean, by: string) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/approval`, { approval_id, allow, by }),
+  show: (kind: string, session_id: string, by: string, path?: string) =>
+    post<Artifact>("/api/artifacts", { kind, session_id, by, path }),
+};

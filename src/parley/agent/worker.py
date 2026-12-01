@@ -1,0 +1,498 @@
+"""The voice agent: a LiveKit Agents worker with Gemini Live as its voice and brain.
+
+It joins the call room, listens to whoever has the floor, calls tools on the
+Parley server, and delivers background updates when Jev says it's a good moment.
+Run it with `parley agent` (or let `parley up` start it).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+
+import httpx
+from livekit import rtc
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    JobContext,
+    RunContext,
+    cli,
+    function_tool,
+    room_io,
+)
+from livekit.plugins import google
+
+from ..config import load_settings
+from ..jev.client import JevClient
+from ..jev.decisions import ConversationSnapshot, should_interrupt
+from .prompt import instructions
+
+log = logging.getLogger("parley.agent")
+
+
+# ------------------------------------------------------------------ server API
+class ParleyAPI:
+    def __init__(self, base: str):
+        self.base = base
+        self.http = httpx.AsyncClient(base_url=base, timeout=20)
+
+    async def get(self, path: str):
+        r = await self.http.get(path)
+        r.raise_for_status()
+        return r.json()
+
+    async def post(self, path: str, body: dict):
+        r = await self.http.post(path, json=body)
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail")
+            except ValueError:
+                detail = r.text
+            raise RuntimeError(str(detail))
+        return r.json()
+
+
+# ------------------------------------------------------------------ conversation state
+@dataclass
+class Convo:
+    user_speaking: bool = False
+    agent_state: str = "initializing"
+    last_user_at: float = field(default_factory=time.time)
+    last_user_text: str = ""
+    topic: str = "getting started"
+    floor_name: str = "you"
+    quiet: bool = False
+    actions: list[str] = field(default_factory=list)
+
+    def snapshot(self) -> ConversationSnapshot:
+        return ConversationSnapshot(
+            user_speaking=self.user_speaking,
+            agent_speaking=self.agent_state == "speaking",
+            seconds_since_user_spoke=time.time() - self.last_user_at,
+            last_user_utterance=self.last_user_text,
+            topic=self.topic,
+        )
+
+
+_TOOL_VERB = {
+    "Bash": "running a shell command",
+    "Edit": "editing a file",
+    "MultiEdit": "editing a file",
+    "Write": "writing a file",
+    "Read": "reading code",
+    "Grep": "searching the code",
+    "Glob": "looking through files",
+    "WebFetch": "reading a web page",
+    "WebSearch": "searching the web",
+}
+
+
+def code(text: str) -> str:
+    """Mark text the model must understand but never read aloud (see the prompt)."""
+    return f"⟦code: {text}⟧" if text else ""
+
+
+def speakable_reason(reason: str) -> str:
+    """'Bash: pnpm test' -> 'running a shell command ⟦code: pnpm test⟧'."""
+    tool, sep, rest = reason.partition(": ")
+    if sep and tool in _TOOL_VERB:
+        return f"{_TOOL_VERB[tool]} {code(rest)}"
+    if reason.startswith("needs approval: "):
+        return f"needs approval {speakable_reason(reason.removeprefix('needs approval: '))}"
+    if reason.startswith("waiting on "):
+        return f"waiting on {speakable_reason(reason.removeprefix('waiting on '))}"
+    return reason
+
+
+def _line(s: dict) -> str:
+    bits = [f"{s['title']} ({s['repo']})" if s.get("repo") else s["title"], f"status: {s['status']}"]
+    if s.get("status_reason"):
+        bits.append(speakable_reason(s["status_reason"][:160]))
+    if s.get("verified") is True:
+        bits.append("verified done")
+    elif s.get("verified") is False:
+        bits.append("claims done, no evidence it checked")
+    if s.get("pending_approval"):
+        ap = s["pending_approval"]
+        bits.append(
+            f"NEEDS APPROVAL to run {ap['tool']} {code(ap['summary'].partition(': ')[2] or ap['summary'])}"
+        )
+    bits.append(f"id {s['id']}")
+    return " | ".join(bits)
+
+
+def agenda(sessions: list[dict]) -> str:
+    needs = [
+        s for s in sessions if s["status"] in ("waiting", "error", "stalled") or s.get("attention", 0) >= 0.6
+    ]
+    working = [s for s in sessions if s["status"] == "working" and s not in needs]
+    rest = [s for s in sessions if s not in needs and s not in working]
+    out = [f"Needs the human: {len(needs)}."] + [f"- {_line(s)}" for s in needs]
+    out += [f"Working: {len(working)}."] + [f"- {_line(s)}" for s in working[:5]]
+    out += [f"Idle or done: {len(rest)}."] + [f"- {_line(s)}" for s in rest[:4]]
+    return "\n".join(out)
+
+
+class ParleyAgent(Agent):
+    def __init__(self, api: ParleyAPI, convo: Convo, stance: str):
+        super().__init__(instructions=instructions(stance))
+        self.api = api
+        self.convo = convo
+
+    async def _session(self, ref: str) -> dict:
+        data = await self.api.get(f"/api/sessions/{ref}")
+        self.convo.topic = data["session"]["title"]
+        return data
+
+    @function_tool()
+    async def list_sessions(self, context: RunContext) -> str:
+        """List every coding session Parley can see, most urgent first, with its real status."""
+        sessions = await self.api.get("/api/sessions")
+        if not sessions:
+            return "No coding sessions found."
+        return agenda(sessions)
+
+    @function_tool()
+    async def session_details(self, context: RunContext, session: str) -> str:
+        """Get the latest from one session: what it was asked, its last message, its last tool call and any pending approval.
+
+        Args:
+            session: The session's id, or a few words of its title, or its repository name.
+        """
+        try:
+            data = await self._session(session)
+        except Exception:
+            return f"No session matches '{session}'. Call list_sessions to see what exists."
+        s = data["session"]
+        recent = [f"{e['kind']}: {e['text'][:200]}" for e in data["events"][-6:]]
+        return (
+            f"{_line(s)}\nAsked: {s.get('last_user', '')[:500]}\nLast message: {s.get('last_assistant', '')[-1200:]}\n"
+            f"Last tool: {speakable_reason(s.get('last_tool', ''))}\nRecent (for you; never read code or paths aloud):\n"
+            + "\n".join(recent)
+        )
+
+    @function_tool()
+    async def send_to_session(
+        self, context: RunContext, session: str, message: str, confirmed: bool = False
+    ) -> str:
+        """Relay an instruction from the human to a coding session. The instruction is checked first; risky or
+        ambiguous ones are held so you can raise the concern. Pass confirmed=true only after the human explicitly
+        confirmed a held instruction.
+
+        Args:
+            session: The session's id, or a few words of its title, or its repository name.
+            message: The instruction, written the way the coding agent should read it. Expand pronouns using context.
+            confirmed: True only when the human has explicitly confirmed after you raised a concern.
+        """
+        try:
+            data = await self._session(session)
+        except Exception:
+            return f"No session matches '{session}'."
+        s = data["session"]
+        try:
+            res = await self.api.post(
+                f"/api/sessions/{s['id']}/message",
+                {"text": message, "by": self.convo.floor_name, "check": not confirmed},
+            )
+        except RuntimeError as e:
+            return f"Could not send: {e}"
+        if not res.get("forwarded"):
+            d = res.get("decision", {})
+            return (
+                f"HELD, not sent. Stance: {res.get('stance')}. Why: {d.get('outcome')} Signals: {json.dumps(d.get('answers', {}))}. "
+                "Tell the human your concern in one sentence and ask whether to send it anyway."
+            )
+        self.convo.actions.append(f"Sent to {s['title']}: {message}")
+        return (
+            f"Sent to {s['title']}. Confirm in a few words which session got what; don't claim it worked yet."
+        )
+
+    @function_tool()
+    async def start_session(self, context: RunContext, repository: str, task: str) -> str:
+        """Start a new Claude Code session on a task.
+
+        Args:
+            repository: A repository name Parley already knows (from an existing session) or an absolute path.
+            task: The task, written as a clear instruction for the coding agent.
+        """
+        cwd = repository
+        if not repository.startswith(("/", "~")):
+            sessions = await self.api.get("/api/sessions")
+            match = next(
+                (s for s in sessions if s.get("repo", "").lower() == repository.lower() and s.get("cwd")),
+                None,
+            )
+            if not match:
+                known = sorted({s["repo"] for s in sessions if s.get("repo")})
+                return f"I don't know a repository called {repository}. Known: {', '.join(known[:12])}."
+            cwd = match["cwd"]
+        try:
+            s = await self.api.post(
+                "/api/sessions", {"cwd": cwd, "prompt": task, "by": self.convo.floor_name}
+            )
+        except RuntimeError as e:
+            return f"Could not start: {e}"
+        self.convo.actions.append(f"Started '{task[:80]}' in {s['repo']}")
+        return f"Started a new session in {s['repo']}. It's working; I'll tell you when it needs you."
+
+    @function_tool()
+    async def stop_session(self, context: RunContext, session: str) -> str:
+        """Interrupt a session that is working. Only when the human asks you to stop it.
+
+        Args:
+            session: The session's id, or a few words of its title, or its repository name.
+        """
+        try:
+            data = await self._session(session)
+            await self.api.post(f"/api/sessions/{data['session']['id']}/stop", {})
+        except Exception as e:
+            return f"Could not stop it: {e}"
+        self.convo.actions.append(f"Stopped {data['session']['title']}")
+        return f"Interrupted {data['session']['title']}."
+
+    @function_tool()
+    async def answer_approval(
+        self, context: RunContext, session: str, approve: bool, human_said_yes_explicitly: bool
+    ) -> str:
+        """Approve or deny a session's pending tool call. Before approving, describe exactly what will run and
+        get an explicit yes from the human.
+
+        Args:
+            session: The session's id, or a few words of its title, or its repository name.
+            approve: True to allow, False to deny.
+            human_said_yes_explicitly: True only if the human clearly said yes to this specific action after you described it.
+        """
+        try:
+            data = await self._session(session)
+        except Exception:
+            return f"No session matches '{session}'."
+        s = data["session"]
+        ap = s.get("pending_approval")
+        if not ap:
+            return f"{s['title']} has nothing waiting for approval."
+        if approve and not human_said_yes_explicitly:
+            return f"Not approved yet. Describe this to the human in plain words and ask for an explicit yes: {ap['summary']}"
+        try:
+            await self.api.post(
+                f"/api/sessions/{s['id']}/approval",
+                {"approval_id": ap["id"], "allow": approve, "by": self.convo.floor_name},
+            )
+        except RuntimeError as e:
+            return f"Could not record that: {e}"
+        self.convo.actions.append(f"{'Approved' if approve else 'Denied'} in {s['title']}: {ap['summary']}")
+        return f"{'Approved' if approve else 'Denied'}. {s['title']} continues."
+
+    @function_tool()
+    async def show_on_screen(
+        self, context: RunContext, session: str, what: str = "diff", path: str = ""
+    ) -> str:
+        """Put something on everyone's screen instead of reading it aloud.
+
+        Args:
+            session: The session's id, or a few words of its title, or its repository name.
+            what: One of: diff (uncommitted changes), message (the agent's last message), transcript (recent activity), file.
+            path: For what=file, the path relative to the repository root.
+        """
+        try:
+            data = await self._session(session)
+            art = await self.api.post(
+                "/api/artifacts",
+                {"kind": what, "session_id": data["session"]["id"], "path": path or None, "by": "parley"},
+            )
+        except Exception as e:
+            return f"Could not show it: {e}"
+        return f"'{art['title']}' is on everyone's screen. Say so briefly; don't read it."
+
+    @function_tool()
+    async def quiet_mode(self, context: RunContext, on: bool) -> str:
+        """Hold background updates (except approvals and blockers) until the human asks for them.
+
+        Args:
+            on: True to hold updates, False to resume them.
+        """
+        self.convo.quiet = on
+        return "Holding non-urgent updates." if on else "Updates resumed."
+
+
+# ------------------------------------------------------------------ background updates
+class Announcer:
+    def __init__(self, session: AgentSession, api: ParleyAPI, jev: JevClient, convo: Convo, ws_url: str):
+        self.session = session
+        self.api = api
+        self.jev = jev
+        self.convo = convo
+        self.ws_url = ws_url
+        self.queue: list[dict] = []
+        self.said: set[str] = set()
+
+    async def listen(self) -> None:
+        import websockets
+
+        while True:
+            try:
+                async with websockets.connect(self.ws_url, max_size=8_000_000) as ws:
+                    async for raw in ws:
+                        msg = json.loads(raw)
+                        if msg.get("type") == "announcement":
+                            a = msg["payload"]
+                            key = f"{a['session_id']}:{a['category']}:{a['summary'][:60]}"
+                            if key not in self.said:
+                                a["key"], a["queued_at"] = key, time.time()
+                                self.queue.append(a)
+            except Exception as e:  # noqa: BLE001 - reconnect forever
+                log.warning("announcer socket: %s", e)
+                await asyncio.sleep(2)
+
+    async def deliver(self) -> None:
+        while True:
+            await asyncio.sleep(0.6)
+            if not self.queue or self.convo.agent_state in ("speaking", "thinking", "initializing"):
+                continue
+            self.queue.sort(key=lambda a: -a["urgency"])
+            a = self.queue[0]
+            urgent = a["category"] in ("approval", "blocked")
+            if self.convo.quiet and not urgent:
+                continue
+            go, decision = await should_interrupt(
+                self.jev, self.convo.snapshot(), a["summary"], a["urgency"], a["session_id"]
+            )
+            waited = time.time() - a["queued_at"]
+            if not go and not (
+                waited > 45 and not self.convo.user_speaking and time.time() - self.convo.last_user_at > 3
+            ):
+                await asyncio.sleep(1.5)
+                continue
+            self.queue.pop(0)
+            self.said.add(a["key"])
+            try:
+                await self.api.post("/api/decisions", {"decision": decision.model_dump(mode="json")})
+            except RuntimeError:
+                pass
+            self.session.generate_reply(
+                instructions=(
+                    "A background coding session just changed. Tell the human in one or two short sentences, "
+                    "with your recommendation if one is obvious, then stop. Don't announce it as an update; just say it. "
+                    f"What happened: {a['summary']}"
+                )
+            )
+
+
+# ------------------------------------------------------------------ entrypoint
+# One warm process is plenty for a single-user tool; LiveKit's default warms several.
+server = AgentServer(num_idle_processes=1)
+
+
+@server.rtc_session()
+async def entrypoint(ctx: JobContext) -> None:
+    settings = load_settings()
+    api = ParleyAPI(settings.server_url)
+    jev = JevClient(settings.jev_api_key)
+    convo = Convo()
+    await ctx.connect()
+
+    model = google.realtime.RealtimeModel(
+        model=settings.voice_model,
+        voice=settings.voice,
+        api_key=settings.gemini_api_key,
+        api_version=settings.gemini_api_version,
+        temperature=0.7,
+    )
+    session = AgentSession(llm=model)
+    agent = ParleyAgent(api, convo, settings.stance)
+
+    @session.on("user_state_changed")
+    def _user_state(ev) -> None:
+        convo.user_speaking = ev.new_state == "speaking"
+        if convo.user_speaking:
+            convo.last_user_at = time.time()
+
+    @session.on("agent_state_changed")
+    def _agent_state(ev) -> None:
+        convo.agent_state = ev.new_state
+
+    @session.on("user_input_transcribed")
+    def _transcribed(ev) -> None:
+        convo.last_user_at = time.time()
+        if ev.is_final:
+            convo.last_user_text = ev.transcript
+
+    await session.start(
+        agent=agent,
+        room=ctx.room,
+        room_options=room_io.RoomOptions(text_input=True, close_on_disconnect=False),
+    )
+
+    names = {p.identity: (p.name or p.identity) for p in ctx.room.remote_participants.values()}
+
+    async def take_floor(data: rtc.RpcInvocationData) -> str:
+        identity = data.caller_identity
+        session.room_io.set_participant(identity)
+        p = ctx.room.remote_participants.get(identity)
+        convo.floor_name = (p.name if p else None) or names.get(identity, identity)
+        await ctx.room.local_participant.set_attributes({"parley.floor": identity})
+        return json.dumps({"floor": identity})
+
+    async def interrupt(data: rtc.RpcInvocationData) -> str:
+        session.interrupt()
+        return "ok"
+
+    async def quiet(data: rtc.RpcInvocationData) -> str:
+        convo.quiet = json.loads(data.payload or "{}").get("on", not convo.quiet)
+        return json.dumps({"quiet": convo.quiet})
+
+    lp = ctx.room.local_participant
+    lp.register_rpc_method("parley.floor", take_floor)
+    lp.register_rpc_method("parley.interrupt", interrupt)
+    lp.register_rpc_method("parley.quiet", quiet)
+
+    announcer = Announcer(session, api, jev, convo, settings.server_url.replace("http", "ws") + "/ws")
+    tasks = [asyncio.create_task(announcer.listen()), asyncio.create_task(announcer.deliver())]
+
+    first = next(iter(ctx.room.remote_participants.values()), None)
+    if first:
+        convo.floor_name = first.name or first.identity
+    try:
+        sessions = await api.get("/api/sessions")
+        brief = agenda(sessions) if sessions else "No sessions yet."
+    except Exception:  # noqa: BLE001
+        brief = "The Parley server isn't answering."
+    session.generate_reply(
+        instructions=(
+            f"Greet {convo.floor_name} in one short sentence. Then brief them: say how many sessions need them and which, "
+            f"in one or two sentences, with your recommendation. Use these exact counts:\n{brief}"
+        )
+    )
+
+    async def recap() -> None:
+        for t in tasks:
+            t.cancel()
+        try:
+            sessions = await api.get("/api/sessions")
+        except Exception:  # noqa: BLE001
+            return
+        lines = ["## Call recap", ""]
+        if convo.actions:
+            lines += ["**Done on the call**", *[f"- {a}" for a in convo.actions], ""]
+        lines.append("**Where things stand**")
+        for s in sessions[:10]:
+            lines.append(f"- {_line(s)}")
+        try:
+            await api.post("/api/recaps", {"room": ctx.room.name, "text": "\n".join(lines)})
+        except RuntimeError:
+            pass
+        await jev.close()
+
+    ctx.add_shutdown_callback(recap)
+
+
+def main() -> None:
+    cli.run_app(server)
+
+
+if __name__ == "__main__":
+    main()

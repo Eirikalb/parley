@@ -1,0 +1,95 @@
+export type Status = "working" | "waiting" | "idle" | "done" | "error" | "stalled";
+
+export interface Approval {
+  id: string;
+  tool: string;
+  summary: string;
+  input: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface Session {
+  id: string;
+  source: "claude-code" | "viktor" | "demo";
+  title: string;
+  cwd: string;
+  repo: string;
+  branch: string;
+  status: Status;
+  status_reason: string;
+  verified: boolean | null;
+  last_activity: number;
+  last_assistant: string;
+  last_user: string;
+  last_tool: string;
+  managed: boolean;
+  controllable: boolean;
+  pending_approval: Approval | null;
+  cost_usd: number | null;
+  turns: number;
+  attention: number;
+}
+
+export type EventKind = "user" | "assistant" | "tool" | "tool_result" | "status" | "approval" | "result" | "error" | "note";
+
+export interface SessionEvent {
+  id: string;
+  session_id: string;
+  kind: EventKind;
+  text: string;
+  by: string;
+  ts: number;
+  data: Record<string, unknown>;
+}
+
+export interface Decision {
+  id: string;
+  kind: "triage" | "interrupt" | "instruction" | "endpoint";
+  session_id: string | null;
+  question: string;
+  answers: Record<string, number | boolean | Record<string, number>>;
+  outcome: string;
+  source: "jev" | "heuristic";
+  latency_ms: number;
+  ts: number;
+}
+
+export interface Artifact {
+  id: string;
+  kind: "diff" | "message" | "transcript" | "file" | "plan" | "recap";
+  title: string;
+  session_id: string | null;
+  content: string;
+  language: string;
+  shown_by: string;
+  ts: number;
+}
+
+export interface Recap {
+  id: string;
+  room: string;
+  text: string;
+  ts: number;
+}
+
+export interface Announcement {
+  session_id: string;
+  session: string;
+  category: "finished" | "question" | "blocked" | "approval" | "progress";
+  urgency: number;
+  verified: boolean | null;
+  summary: string;
+}
+
+export interface Config {
+  version: string;
+  livekit_url: string;
+  has_voice: boolean;
+  has_jev: boolean;
+  has_viktor: boolean;
+  demo: boolean;
+  stance: string;
+  permission_mode: string;
+  voice_model: string;
+  is_host: boolean;
+}
