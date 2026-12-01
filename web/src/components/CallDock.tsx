@@ -7,7 +7,7 @@ import {
   useVoiceAssistant,
 } from "@livekit/components-react";
 import { BellOff, Hand, Mic, MicOff, PhoneOff, Radio, Square, Volume2, VolumeX } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useCall } from "../lib/call";
 import { earcons } from "../lib/earcons";
 import { useStore } from "../lib/store";
@@ -73,6 +73,12 @@ function Live() {
   const floorName = humans.find((p) => p.identity === floor)?.name;
   const iHaveFloor = !floor || floor === call.identity;
   const [sound, setSound] = useState(earcons.enabled);
+  const [agentLate, setAgentLate] = useState(false);
+  useEffect(() => {
+    if (va.agent) return setAgentLate(false);
+    const t = setTimeout(() => setAgentLate(true), 10000);
+    return () => clearTimeout(t);
+  }, [va.agent]);
 
   return (
     <div className="dock-live">
@@ -87,6 +93,10 @@ function Live() {
           {floorName && humans.length > 1 && <span className="dim">· talking with {floorName}</span>}
           {call.quiet && <span className="chip">quiet</span>}
         </div>
+        {agentLate && !va.agent && (
+          <div className="captions warn">The voice agent hasn't joined. Is it running? Check the terminal where you ran parley up.</div>
+        )}
+        {call.error && <div className="captions warn">{call.error}</div>}
         <Captions agentIdentity={va.agent?.identity} />
       </div>
       <div className="dock-people">

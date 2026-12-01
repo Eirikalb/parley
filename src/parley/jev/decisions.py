@@ -276,7 +276,7 @@ async def should_interrupt(
     d = Decision(
         kind="interrupt",
         session_id=session_id,
-        question=f"Break in now with: “{announcement[:80]}”?",
+        question=f"Break in now with: “{announcement[:160]}”?",
         answers={"interrupt_now": round(p, 3), "thought_finished": round(finished, 3)},
         outcome="Say it now." if go else "Hold it for the next pause.",
         source=source,

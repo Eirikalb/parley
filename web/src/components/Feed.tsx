@@ -101,7 +101,7 @@ export function DecisionCard({ d, compact, onClick }: { d: Decision; compact?: b
         <span className={`decision-src ${d.source}`}>{d.source === "jev" ? `Jev · ${d.latency_ms} ms` : "heuristic"}</span>
         {!compact && <span className="dim">{ago(d.ts)}</span>}
       </div>
-      <div className="decision-q">{d.question}</div>
+      <div className="decision-q md" dangerouslySetInnerHTML={{ __html: md(codeMarks(d.question)) }} />
       <div className="bars">
         {rows.map((r) => (
           <div key={r.label} className={`bar${r.chosen ? " chosen" : ""}`}>

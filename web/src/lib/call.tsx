@@ -85,7 +85,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const t = await api.token(name || "you", roomName);
       await room.connect(config.livekit_url, t.token);
       setIdentity(t.identity);
-      await setMic(!pttRef.current);
+      try {
+        await setMic(!pttRef.current);
+      } catch {
+        // No microphone permission: stay on the call and listen. Typing still works.
+        setError("Microphone blocked: you can listen, but Parley can't hear you. Allow the mic and rejoin.");
+      }
       earcons.join();
       setState("connected");
     } catch (e) {
