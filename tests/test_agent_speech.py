@@ -18,3 +18,12 @@ def test_agenda_counts_what_needs_the_human():
     assert text.startswith("Needs the human: 1.")
     assert "Working: 1." in text and "Idle or done: 1." in text
     assert "rm -rf build" in text and "⟦code:" in text  # present for understanding, marked for speech
+
+
+def test_recap_lines_are_for_humans():
+    from parley.agent.worker import recap_line
+
+    line = recap_line({"title": "Auth", "repo": "web", "status": "waiting", "pending_approval": {"tool": "Bash", "summary": "Bash: rm -rf build"}})
+    assert line == "**Auth** (web): needs your approval to run `rm -rf build`"
+    done = recap_line({"title": "Copy", "repo": "site", "status": "done", "verified": False, "last_assistant": "Rewrote it.\nMore."})
+    assert done == "**Copy** (site): done, unverified. Rewrote it."

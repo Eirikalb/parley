@@ -241,18 +241,37 @@ def to_session(info: TranscriptInfo, mtime: float) -> Session:
     )
 
 
+# path -> (mtime, size, TranscriptInfo). A transcript is only re-read when it changed.
+_CACHE: dict[Path, tuple[float, int, TranscriptInfo]] = {}
+
+
+def _read_cached(path: Path) -> tuple[TranscriptInfo, float]:
+    st = path.stat()
+    hit = _CACHE.get(path)
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2], st.st_mtime
+    info, mtime = read_transcript(path)
+    _CACHE[path] = (st.st_mtime, st.st_size, info)
+    return info, mtime
+
+
 def discover(
     projects_dir: Path, limit: int, skip: set[str] | None = None
 ) -> list[tuple[Session, list[SessionEvent]]]:
     if not projects_dir.exists():
         return []
-    files = sorted(projects_dir.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    stamped = []
+    for p in projects_dir.glob("*/*.jsonl"):
+        try:
+            stamped.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
     out = []
-    for path in files:
+    for _, path in sorted(stamped, reverse=True):
         if skip and path.stem in skip:
             continue
         try:
-            info, mtime = read_transcript(path)
+            info, mtime = _read_cached(path)
         except OSError:
             continue
         if not info.cwd and not info.last_assistant:

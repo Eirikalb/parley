@@ -126,6 +126,32 @@ def _line(s: dict) -> str:
     return " | ".join(bits)
 
 
+STATUS_WORDS = {
+    "waiting": "needs you",
+    "error": "blocked",
+    "stalled": "stalled",
+    "working": "working",
+    "done": "done",
+    "idle": "idle",
+}
+
+
+def recap_line(s: dict) -> str:
+    """A line for humans reading the recap later: no IDs, code shown as code."""
+    title = f"**{s['title']}**" + (f" ({s['repo']})" if s.get("repo") else "")
+    state = STATUS_WORDS.get(s["status"], s["status"])
+    if s.get("pending_approval"):
+        ap = s["pending_approval"]
+        cmd = ap["summary"].partition(": ")[2] or ap["summary"]
+        return f"{title}: needs your approval to run `{cmd}`"
+    if s.get("verified") is True:
+        state += ", verified"
+    elif s.get("verified") is False:
+        state += ", unverified"
+    detail = (s.get("last_assistant") or "").strip().split("\n")[0][:160]
+    return f"{title}: {state}" + (f". {detail}" if detail and s["status"] in ("done", "idle", "error") else "")
+
+
 def agenda(sessions: list[dict]) -> str:
     needs = [
         s for s in sessions if s["status"] in ("waiting", "error", "stalled") or s.get("attention", 0) >= 0.6
@@ -429,12 +455,21 @@ async def entrypoint(ctx: JobContext) -> None:
 
     names = {p.identity: (p.name or p.identity) for p in ctx.room.remote_participants.values()}
 
+    floor = {"identity": session.room_io.linked_participant.identity if session.room_io.linked_participant else None}
+
     async def take_floor(data: rtc.RpcInvocationData) -> str:
         identity = data.caller_identity
+        changed = identity != floor["identity"]
+        floor["identity"] = identity
         session.room_io.set_participant(identity)
         p = ctx.room.remote_participants.get(identity)
         convo.floor_name = (p.name if p else None) or names.get(identity, identity)
         await ctx.room.local_participant.set_attributes({"parley.floor": identity})
+        if changed and len(ctx.room.remote_participants) > 1:
+            # The model can't see who is speaking; tell it, briefly and out loud.
+            session.generate_reply(
+                instructions=f"{convo.floor_name} just took the floor. Acknowledge them by name in three or four words, then listen."
+            )
         return json.dumps({"floor": identity})
 
     async def interrupt(data: rtc.RpcInvocationData) -> str:
@@ -480,7 +515,7 @@ async def entrypoint(ctx: JobContext) -> None:
             lines += ["**Done on the call**", *[f"- {a}" for a in convo.actions], ""]
         lines.append("**Where things stand**")
         for s in sessions[:10]:
-            lines.append(f"- {_line(s)}")
+            lines.append(f"- {recap_line(s)}")
         try:
             await api.post("/api/recaps", {"room": ctx.room.name, "text": "\n".join(lines)})
         except RuntimeError:
