@@ -142,15 +142,17 @@ def create_app() -> FastAPI:
         http_url = s.livekit_url.replace("ws://", "http://").replace("wss://", "https://")
         lk = api.LiveKitAPI(http_url, s.livekit_api_key, s.livekit_api_secret)
         try:
-            try:
+            rooms = await lk.room.list_rooms(api.ListRoomsRequest(names=[room]))
+            if not rooms.rooms:
+                # Dispatch calls fail against a room that doesn't exist yet, so make it.
+                await lk.room.create_room(api.CreateRoomRequest(name=room, empty_timeout=600))
+            else:
                 res = await lk.room.list_participants(api.ListParticipantsRequest(room=room))
                 if any(p.kind == api.ParticipantInfo.Kind.AGENT for p in res.participants):
                     return "present"
-            except Exception:  # noqa: BLE001 - the room doesn't exist yet
-                pass
-            for d in await lk.agent_dispatch.list_dispatch(room_name=room):
-                if d.agent_name == AGENT_NAME:
-                    await lk.agent_dispatch.delete_dispatch(d.id, room)  # stale: its agent is gone
+                for d in await lk.agent_dispatch.list_dispatch(room_name=room):
+                    if d.agent_name == AGENT_NAME:
+                        await lk.agent_dispatch.delete_dispatch(d.id, room)  # stale: its agent is gone
             await lk.agent_dispatch.create_dispatch(api.CreateAgentDispatchRequest(agent_name=AGENT_NAME, room=room))
             return "dispatched"
         except Exception as e:  # noqa: BLE001 - never block a join on this
@@ -228,7 +230,9 @@ def create_app() -> FastAPI:
     async def stop(sid: str, request: Request):
         require_host(request)
         if not await manager.stop_session(sid):
-            raise HTTPException(409, "Parley isn't driving that session (it runs in a terminal), so it can't stop it.")
+            raise HTTPException(
+                409, "Parley isn't driving that session (it runs in a terminal), so it can't stop it."
+            )
         return {"ok": True}
 
     @app.post("/api/sessions/{sid}/approval")

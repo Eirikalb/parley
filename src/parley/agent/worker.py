@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 
 import httpx
+from google.genai import types as genai_types
 from livekit import rtc
 from livekit.agents import (
     Agent,
@@ -149,7 +150,9 @@ def recap_line(s: dict) -> str:
     elif s.get("verified") is False:
         state += ", unverified"
     detail = (s.get("last_assistant") or "").strip().split("\n")[0][:160]
-    return f"{title}: {state}" + (f". {detail}" if detail and s["status"] in ("done", "idle", "error") else "")
+    return f"{title}: {state}" + (
+        f". {detail}" if detail and s["status"] in ("done", "idle", "error") else ""
+    )
 
 
 def agenda(sessions: list[dict]) -> str:
@@ -427,6 +430,15 @@ async def entrypoint(ctx: JobContext) -> None:
         api_key=settings.gemini_api_key,
         api_version=settings.gemini_api_version,
         temperature=0.7,
+        # People thinking out loud pause mid-sentence. The default end-of-turn is
+        # eager and cuts them off, the most common complaint about voice agents.
+        realtime_input_config=genai_types.RealtimeInputConfig(
+            automatic_activity_detection=genai_types.AutomaticActivityDetection(
+                end_of_speech_sensitivity=genai_types.EndSensitivity.END_SENSITIVITY_LOW,
+                silence_duration_ms=settings.silence_ms,
+                prefix_padding_ms=200,
+            )
+        ),
     )
     session = AgentSession(llm=model)
     agent = ParleyAgent(api, convo, settings.stance)
@@ -455,7 +467,11 @@ async def entrypoint(ctx: JobContext) -> None:
 
     names = {p.identity: (p.name or p.identity) for p in ctx.room.remote_participants.values()}
 
-    floor = {"identity": session.room_io.linked_participant.identity if session.room_io.linked_participant else None}
+    floor = {
+        "identity": session.room_io.linked_participant.identity
+        if session.room_io.linked_participant
+        else None
+    }
 
     async def take_floor(data: rtc.RpcInvocationData) -> str:
         identity = data.caller_identity

@@ -58,6 +58,7 @@ class Settings:
     gemini_api_version: str = "v1beta"
     voice: str = "Zubenelgenubi"
     stance: str = "direct"  # gentle | direct | devils-advocate
+    silence_ms: int = 900  # how long a pause ends your turn
     permission_mode: str = "default"  # default | acceptEdits | bypassPermissions
     claude_projects_dir: Path = field(default_factory=lambda: Path.home() / ".claude" / "projects")
     discover_limit: int = 24
@@ -102,6 +103,7 @@ def load_settings() -> Settings:
     s.voice = env.get("PARLEY_VOICE", s.voice)
     s.gemini_api_version = env.get("PARLEY_GEMINI_API_VERSION", s.gemini_api_version)
     s.stance = env.get("PARLEY_STANCE", s.stance)
+    s.silence_ms = int(env.get("PARLEY_SILENCE_MS", s.silence_ms))
     s.permission_mode = env.get("PARLEY_PERMISSION_MODE", s.permission_mode)
     if env.get("CLAUDE_PROJECTS_DIR"):
         s.claude_projects_dir = Path(env["CLAUDE_PROJECTS_DIR"]).expanduser()

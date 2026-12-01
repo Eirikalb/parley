@@ -109,6 +109,7 @@ Keys pasted into the browser go to `~/.parley/.env`, never into the repository. 
 | `PARLEY_VOICE_MODEL` | `gemini-3.1-flash-live-preview` | Any Gemini Live model |
 | `PARLEY_VOICE` | `Zubenelgenubi` | Gemini voice |
 | `PARLEY_STANCE` | `direct` | `gentle`, `direct` or `devils-advocate` |
+| `PARLEY_SILENCE_MS` | `900` | How long a pause ends your turn. Longer means fewer cut-offs while you think |
 | `PARLEY_PERMISSION_MODE` | `default` | `default` (ask for edits and commands), `acceptEdits`, `bypassPermissions` |
 | `LIVEKIT_URL` / `_API_KEY` / `_API_SECRET` | local dev server | LiveKit Cloud works too |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Where to find transcripts |

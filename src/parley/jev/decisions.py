@@ -120,7 +120,9 @@ _EVIDENCE = re.compile(
 )
 
 
-_NOT_AN_ERROR = re.compile(r"\b0 (failed|failures?|errors?)\b|\bno (errors?|failures?)\b|\bwithout errors?\b", re.I)
+_NOT_AN_ERROR = re.compile(
+    r"\b0 (failed|failures?|errors?)\b|\bno (errors?|failures?)\b|\bwithout errors?\b", re.I
+)
 
 
 def heuristic_triage(s: Session, events: list[SessionEvent]) -> tuple[str, float, float, float]:
