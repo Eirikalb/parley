@@ -211,6 +211,18 @@ def create_app() -> FastAPI:
             "events": [e.model_dump(mode="json") for e in manager.recent_events(s.id, 80)],
         }
 
+    @app.get("/api/sessions/{sid}/context")
+    async def session_context(sid: str, request: Request, part: str = "thread", path: str = ""):
+        require_host(request)  # transcripts, diffs and files: only for the voice agent on this machine
+        s = manager.find(sid)
+        if not s:
+            raise HTTPException(404, "no such session")
+        try:
+            text = await manager.context(s.id, part, path)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"session": s.model_dump(mode="json"), "text": text}
+
     @app.post("/api/sessions")
     async def start_session(body: StartBody, request: Request):
         require_host(request)

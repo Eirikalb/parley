@@ -28,6 +28,7 @@ from ..server.hub import Hub
 from . import claude_code
 from .demo import DEMO_DIFFS, DemoSource, seed_sessions
 from .models import Artifact, Decision, Delivery, Recap, Session, SessionEvent, Status, now_ms
+from .thread import deep_context
 
 log = logging.getLogger("parley.sessions")
 
@@ -152,6 +153,29 @@ class SessionManager:
             "artifacts": [a.model_dump(mode="json") for a in list(self.artifacts)[-5:]],
             "recaps": [r.model_dump(mode="json") for r in list(self.recaps)[-5:]],
         }
+
+    async def context(self, sid: str, part: str = "thread", path: str = "") -> str:
+        """A session's real context for the voice model: its thread, or a closer look at one part of it."""
+        s = self._require(sid)
+        events = self.recent_events(s.id, 300)
+        if part == "thread":
+            return deep_context(s, events, await self._diff_text(s))
+        if part == "diff":
+            return (await self._diff_text(s))[:20_000] or "(No uncommitted changes.)"
+        if part == "transcript":
+            lines = [f"{e.kind}{f' ({e.by})' if e.by else ''}: {' '.join(e.text.split())[:600]}" for e in events]
+            return "\n".join(lines)[-15_000:] or "(Nothing in its transcript yet.)"
+        if part == "file" and path:
+            return file_artifact(s, path).content[:15_000]
+        raise ValueError("part must be thread, diff, transcript, or file with a path")
+
+    async def _diff_text(self, s: Session) -> str:
+        if s.source == "demo":
+            return DEMO_DIFFS.get(s.id, "")
+        if s.source != "claude-code" or not s.cwd:
+            return ""
+        content = (await diff_artifact(s)).content
+        return "" if content.startswith("(") else content
 
     # ------------------------------------------------------------ writes
     async def send(self, sid: str, text: str, by: str) -> Session:

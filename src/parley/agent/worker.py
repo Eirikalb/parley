@@ -11,7 +11,9 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from urllib.parse import urlencode
 
 import httpx
 from google.genai import types as genai_types
@@ -71,6 +73,9 @@ class Convo:
     floor_name: str = "you"
     quiet: bool = False
     actions: list[str] = field(default_factory=list)
+    mode: str = "desk"  # "desk": many sessions, brief; "deep": one session, a technical discussion
+    focus_id: str = ""
+    focus_title: str = ""
 
     def snapshot(self) -> ConversationSnapshot:
         return ConversationSnapshot(
@@ -164,10 +169,12 @@ def recap_line(s: dict) -> str:
     )
 
 
+def needing_human(sessions: list[dict]) -> list[dict]:
+    return [s for s in sessions if s["status"] in ("waiting", "error", "stalled") or s.get("attention", 0) >= 0.6]
+
+
 def agenda(sessions: list[dict]) -> str:
-    needs = [
-        s for s in sessions if s["status"] in ("waiting", "error", "stalled") or s.get("attention", 0) >= 0.6
-    ]
+    needs = needing_human(sessions)
     working = [s for s in sessions if s["status"] == "working" and s not in needs]
     rest = [s for s in sessions if s not in needs and s not in working]
     out = [f"Needs the human: {len(needs)}."] + [f"- {_line(s)}" for s in needs]
@@ -199,6 +206,7 @@ class ParleyAgent(Agent):
         self.api = api
         self.convo = convo
         self.desk = desk or NewsDesk()
+        self.on_mode: Callable[[], Awaitable[None]] | None = None  # publishes the mode to the room
 
     async def _session(self, ref: str) -> dict:
         data = await self.api.get(f"/api/sessions/{ref}")
@@ -409,6 +417,8 @@ class ParleyAgent(Agent):
     async def catch_up(self, context: RunContext) -> str:
         """What background news is waiting that you haven't told the human yet. Call it when they ask what's new,
         what else there is, or what they missed. What it returns counts as told."""
+        if self.convo.mode == "deep":
+            return f"You are deep on {self.convo.focus_title}. If they want to hear what else there is, call step_back."
         items = self.desk.held()
         if not items:
             return "Nothing new is waiting."
@@ -419,15 +429,89 @@ class ParleyAgent(Agent):
             f"way, and name the rest in a few words each:\n{lines}"
         )
 
+    async def set_mode(self, mode: str, sid: str = "", title: str = "") -> None:
+        c = self.convo
+        c.mode, c.focus_id, c.focus_title = mode, sid, title
+        self.desk.focus = sid or None
+        if self.on_mode:
+            await self.on_mode()
+
     @function_tool()
-    async def quiet_mode(self, context: RunContext, on: bool) -> str:
-        """Hold background updates (except approvals and blockers) until the human asks for them.
+    async def go_deep(self, context: RunContext, session: str) -> str:
+        """Switch to deep mode: a technical discussion about one session. Call it as soon as the human wants to work
+        through one session's problem with you. Returns that session's real context (what it was asked, what it
+        did, what it said, its uncommitted changes). Everything about other sessions is held until step_back.
 
         Args:
-            on: True to hold updates, False to resume them.
+            session: The session's id, or a few words of its title, or its repository name.
         """
-        self.convo.quiet = self.desk.quiet = on
-        return "Holding non-urgent updates." if on else "Updates resumed."
+        try:
+            data = await self.api.get(f"/api/sessions/{session}/context")
+        except Exception:
+            return f"No session matches '{session}'. Call list_sessions to see what exists; you are still at the desk."
+        s = data["session"]
+        switching = self.convo.mode == "deep" and self.convo.focus_id != s["id"]
+        await self.set_mode("deep", s["id"], s["title"])
+        self.desk.drop(s["id"])
+        self.convo.topic = s["title"]
+        lead = (
+            f'Say in a few words that you are switching to {s["title"]}'
+            if switching
+            else f'Say in a few words that you are going deep on {s["title"]} and holding everything else'
+        )
+        return (
+            f"Deep mode on {s['title']}. {lead}, then pick up the human's question from what follows. Think with "
+            "them: the real problem, the options and their trade-offs, what you'd do and how sure you are. Use dig "
+            "for the full diff, a file or the transcript. Stay on this session until they step back.\n\n"
+            + data["text"]
+        )
+
+    @function_tool()
+    async def dig(self, context: RunContext, what: str = "diff", path: str = "", session: str = "") -> str:
+        """Look closer at a session, for your own understanding (nothing goes on screen; use show_on_screen for
+        that). Most useful in deep mode.
+
+        Args:
+            what: One of: diff (all its uncommitted changes), transcript (everything it did, in order), file.
+            path: For what=file, the path relative to the repository root.
+            session: Which session. Leave empty for the one in deep mode.
+        """
+        ref = session or self.convo.focus_id
+        if not ref:
+            return "Which session? Name it, or go deep on one first."
+        try:
+            data = await self.api.get(f"/api/sessions/{ref}/context?" + urlencode({"part": what, "path": path}))
+        except Exception as e:
+            return f"Could not look: {e}"
+        return f"(For your understanding; describe it, never read it out.)\n{code(data['text'])}"
+
+    @function_tool()
+    async def step_back(self, context: RunContext) -> str:
+        """Leave deep mode and go back to the desk: brief updates across all sessions. Call it when the human says
+        "step back", "back to the desk", "zoom out", "what else is there", or wraps up the discussion."""
+        was = self.convo.focus_title
+        await self.set_mode("desk")
+        items = self.desk.held()
+        self.desk.mark_told(items, interrupted=False)
+        try:
+            needs = needing_human(await self.api.get("/api/sessions"))
+        except Exception:  # noqa: BLE001
+            needs = []
+        held_ids = {n.session_id for n in items}
+        out = [f"Back at the desk (was deep on {was}). Say so in a few words."]
+        if items:
+            out.append("Came in while you were deep:\n" + "\n".join(
+                f"- {'URGENT ' if n.urgent else ''}{n.summary}" for n in items))
+        if waiting := [s for s in needs if s["id"] not in held_ids]:
+            out.append("Still needs them from before:\n" + "\n".join(f"- {_line(s)}" for s in waiting))
+        if len(out) == 1:
+            out.append("Nothing came in and nothing needs them: say so and stop.")
+        else:
+            out.append(
+                "Say how many things need them in all, then brief only the most urgent the desk way and ask one "
+                "question about it. Name what merely finished in a few words."
+            )
+        return "\n".join(out)
 
 
 # ------------------------------------------------------------------ background updates
@@ -451,6 +535,8 @@ class Announcer:
         self.ws_url = ws_url
         self.desk = desk
         self.calls = calls
+        self.on_held: Callable[[], Awaitable[None]] | None = None  # publishes the held count to the room
+        self._held = 0
 
     def _log(self, kind: str, **fields) -> None:
         if self.calls:
@@ -499,6 +585,9 @@ class Announcer:
                 agent_busy=c.agent_state in ("speaking", "thinking", "initializing"),
                 seconds_since_user_spoke=time.time() - c.last_user_at,
             )
+            if self.on_held and len(self.desk.queue) != self._held:
+                self._held = len(self.desk.queue)
+                await self.on_held()
             items = self.desk.candidates(moment)
             if not items:
                 continue
@@ -524,7 +613,9 @@ class Announcer:
                 await self.api.post("/api/decisions", {"decision": decision.model_dump(mode="json")})
             except RuntimeError:
                 pass
-            self.session.generate_reply(instructions=news_instructions(fresh, self.desk.quiet))
+            self.session.generate_reply(
+                instructions=news_instructions(fresh, c.focus_title if c.mode == "deep" else "")
+            )
 
 
 # ------------------------------------------------------------------ entrypoint
@@ -586,8 +677,10 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("function_tools_executed")
     def _tools(ev) -> None:
-        for call in getattr(ev, "function_calls", []) or []:
-            calls.write("tool", name=getattr(call, "name", ""), args=getattr(call, "arguments", ""))
+        outputs = getattr(ev, "function_call_outputs", []) or []
+        for i, call in enumerate(getattr(ev, "function_calls", []) or []):
+            out = getattr(outputs[i], "output", "") if i < len(outputs) and outputs[i] else ""
+            calls.write("tool", name=getattr(call, "name", ""), args=getattr(call, "arguments", ""), output=str(out)[:1500])
 
     await session.start(
         agent=agent,
@@ -627,7 +720,36 @@ async def entrypoint(ctx: JobContext) -> None:
         calls.write("quiet", on=convo.quiet, by="button")
         return json.dumps({"quiet": convo.quiet})
 
+    async def publish_mode() -> None:
+        """What the web app shows: desk or deep, which session, and how much is held."""
+        try:
+            await ctx.room.local_participant.set_attributes(
+                {
+                    "parley.mode": convo.mode,
+                    "parley.focus": convo.focus_title,
+                    "parley.held": str(len(desk.queue)),
+                }
+            )
+        except Exception as e:  # noqa: BLE001 - a missing indicator must not break the call
+            log.warning("could not publish the mode: %s", e)
+
+    async def on_mode() -> None:
+        calls.write("mode", mode=convo.mode, focus=convo.focus_title)
+        await publish_mode()
+
+    agent.on_mode = on_mode
+
+    async def mode(data: rtc.RpcInvocationData) -> str:
+        """The web app's mode chip: clicking it while deep steps back to the desk."""
+        want = json.loads(data.payload or "{}").get("mode", "desk")
+        if want == "desk" and convo.mode == "deep":
+            session.generate_reply(
+                instructions="The human clicked to leave deep mode. Call step_back and do what it says."
+            )
+        return json.dumps({"mode": convo.mode})
+
     lp = ctx.room.local_participant
+    lp.register_rpc_method("parley.mode", mode)
     lp.register_rpc_method("parley.floor", take_floor)
     lp.register_rpc_method("parley.interrupt", interrupt)
     lp.register_rpc_method("parley.quiet", quiet)
@@ -635,7 +757,9 @@ async def entrypoint(ctx: JobContext) -> None:
     announcer = Announcer(
         session, api, jev, convo, settings.server_url.replace("http", "ws") + "/ws", desk, calls
     )
+    announcer.on_held = publish_mode
     tasks = [asyncio.create_task(announcer.listen()), asyncio.create_task(announcer.deliver())]
+    await publish_mode()
 
     first = next(iter(ctx.room.remote_participants.values()), None)
     if first:

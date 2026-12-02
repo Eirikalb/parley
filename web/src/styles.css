@@ -125,6 +125,9 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 }
 .chip-jev { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
 .chip-approval { background: color-mix(in srgb, var(--amber) 14%, transparent); border-color: color-mix(in srgb, var(--amber) 50%, transparent); color: var(--amber); font-weight: 600; cursor: pointer; }
+.mode-chip { gap: 4px; background: transparent; font: inherit; font-size: 12px; }
+.mode-deep { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); cursor: pointer; }
+.mode-focus { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip-demo { border-color: color-mix(in srgb, var(--amber) 50%, transparent); color: var(--amber); }
 .conn { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
 .conn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
