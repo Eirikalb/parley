@@ -9,6 +9,8 @@
   -webkit-tap-highlight-color: transparent;
 }
 .phone button, .phone a { touch-action: manipulation; }
+/* Chrome on Android reloads the page on a pull from the top, which would drop the call. */
+html:has(.phone), body:has(.phone) { overscroll-behavior: none; }
 /* iOS zooms into any field under 16 px. */
 .phone input, .phone textarea { font-size: 16px; }
 
