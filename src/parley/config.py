@@ -62,6 +62,7 @@ class Settings:
     permission_mode: str = "default"  # default | acceptEdits | bypassPermissions
     claude_projects_dir: Path = field(default_factory=lambda: Path.home() / ".claude" / "projects")
     discover_limit: int = 24
+    media_dir: Path = field(default_factory=lambda: HOME_DIR / "media")
     demo: bool = False
     slack_bot_token: str = ""
     viktor_user_id: str = ""
@@ -108,6 +109,8 @@ def load_settings() -> Settings:
     if env.get("CLAUDE_PROJECTS_DIR"):
         s.claude_projects_dir = Path(env["CLAUDE_PROJECTS_DIR"]).expanduser()
     s.discover_limit = int(env.get("PARLEY_DISCOVER_LIMIT", s.discover_limit))
+    if env.get("PARLEY_HOME"):
+        s.media_dir = Path(env["PARLEY_HOME"]).expanduser() / "media"
     s.demo = _bool(env.get("PARLEY_DEMO"))
     s.slack_bot_token = env.get("SLACK_BOT_TOKEN", "")
     s.viktor_user_id = env.get("VIKTOR_USER_ID", "")

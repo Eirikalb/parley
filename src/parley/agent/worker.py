@@ -207,7 +207,7 @@ class ParleyAgent(Agent):
 
     @function_tool()
     async def send_to_session(
-        self, context: RunContext, session: str, message: str, confirmed: bool = False
+        self, context: RunContext, session: str, message: str, confirmed: bool = False, include_screen: bool = False
     ) -> str:
         """Relay an instruction from the human to a coding session. The instruction is checked first; risky or
         ambiguous ones are held so you can raise the concern. Pass confirmed=true only after the human explicitly
@@ -217,6 +217,7 @@ class ParleyAgent(Agent):
             session: The session's id, or a few words of its title, or its repository name.
             message: The instruction, written the way the coding agent should read it. Expand pronouns using context.
             confirmed: True only when the human has explicitly confirmed after you raised a concern.
+            include_screen: True to send a picture of the human's shared screen along, when they ask for that or refer to what is on it.
         """
         try:
             data = await self._session(session)
@@ -226,7 +227,7 @@ class ParleyAgent(Agent):
         try:
             res = await self.api.post(
                 f"/api/sessions/{s['id']}/message",
-                {"text": message, "by": self.convo.floor_name, "check": not confirmed},
+                {"text": message, "by": self.convo.floor_name, "check": not confirmed, "include_screen": include_screen},
             )
         except RuntimeError as e:
             return f"Could not send: {e}"

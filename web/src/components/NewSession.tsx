@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
+import { AttachButtons, AttachmentTray, useAttachments } from "./Attach";
 
 export function NewSession({ onClose }: { onClose: () => void }) {
   const sessions = useStore((s) => s.sessions);
@@ -14,6 +15,7 @@ export function NewSession({ onClose }: { onClose: () => void }) {
   }, [sessions]);
   const [cwd, setCwd] = useState(repos[0]?.[0] ?? "");
   const [prompt, setPrompt] = useState("");
+  const att = useAttachments("new");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -21,7 +23,8 @@ export function NewSession({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setErr(null);
     try {
-      const s = await api.start(cwd, prompt, name || "you");
+      const s = await api.start(cwd, prompt, name || "you", att.ids);
+      att.clear();
       focus(s.id);
       onClose();
     } catch (e) {
@@ -33,7 +36,7 @@ export function NewSession({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} {...att.drop}>
         <div className="modal-head">
           <span>New Claude Code session</span>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
@@ -55,16 +58,19 @@ export function NewSession({ onClose }: { onClose: () => void }) {
           <span>Task</span>
           <textarea
             rows={4}
+            onPaste={att.onPaste}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="What should it do? Or just say it on the call: “start a session in acme-web to fix the flaky checkout test”."
-            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && cwd && prompt && submit()}
+            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && cwd && prompt && !busy && !att.busy && submit()}
           />
         </label>
+        <AttachmentTray att={att} />
+        <AttachButtons att={att} onError={setErr} />
         {err && <div className="form-error">{err}</div>}
         <div className="modal-foot">
           <span className="hint">Tools that change things ask for approval first. Reads go through.</span>
-          <button className="btn btn-primary" disabled={!cwd || !prompt || busy} onClick={submit}>
+          <button className="btn btn-primary" disabled={!cwd || !prompt || busy || att.busy} onClick={submit}>
             {busy ? "Starting…" : "Start session"}
           </button>
         </div>

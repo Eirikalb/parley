@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useCall } from "../lib/call";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../lib/store";
+import { SharingChip } from "./Attach";
 
 export function Logo() {
   return (
@@ -52,6 +53,7 @@ export function Header() {
           <ShieldAlert size={13} /> {waiting.length} approval{waiting.length > 1 ? "s" : ""} waiting
         </button>
       )}
+      <SharingChip />
       <span className="topbar-spacer" />
       <span className={`conn${connected ? " ok" : ""}`} title={connected ? "Live updates connected" : "Reconnecting to the Parley server"}>
         <span className="conn-dot" /> {connected ? "live" : "reconnecting"}

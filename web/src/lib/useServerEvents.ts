@@ -49,6 +49,9 @@ export function useServerEvents() {
           case "recap":
             st.addRecap(payload);
             break;
+          case "screen":
+            st.setScreen(payload);
+            break;
           case "announcement":
             st.announce(payload);
             if (payload.category === "approval" || payload.category === "question") earcons.needsYou();

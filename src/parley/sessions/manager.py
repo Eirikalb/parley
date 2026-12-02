@@ -18,6 +18,8 @@ from ..artifacts import diff_artifact, file_artifact, message_artifact, transcri
 from ..config import Settings
 from ..jev.client import JevClient
 from ..jev.decisions import triage
+from ..media import Attachment, MediaError, MediaStore, content_for
+from ..screen import ScreenShare, screen_server
 from ..server.hub import Hub
 from . import claude_code
 from .demo import DEMO_DIFFS, DemoSource, seed_sessions
@@ -48,6 +50,8 @@ class SessionManager:
         self.decisions: deque[Decision] = deque(maxlen=200)
         self.artifacts: deque[Artifact] = deque(maxlen=50)
         self.recaps: deque[Recap] = deque(maxlen=20)
+        self.media = MediaStore(settings.media_dir)
+        self.screen = ScreenShare()
         self.demo: DemoSource | None = None
         self.viktor = None
         self._tasks: list[asyncio.Task] = []
@@ -55,6 +59,8 @@ class SessionManager:
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
+        await asyncio.to_thread(self.media.sweep)
+        self._tasks.append(asyncio.create_task(self._watch_screen()))
         if self.settings.demo:
             self.demo = DemoSource(self._emit, self._update)
             for s in seed_sessions():
@@ -107,29 +113,45 @@ class SessionManager:
             "sessions": [s.model_dump(mode="json") for s in self.list()],
             "decisions": [d.model_dump(mode="json") for d in list(self.decisions)[-40:]],
             "artifacts": [a.model_dump(mode="json") for a in list(self.artifacts)[-5:]],
+            "screen": self.screen.public(),
             "recaps": [r.model_dump(mode="json") for r in list(self.recaps)[-5:]],
         }
 
     # ------------------------------------------------------------ writes
-    async def send(self, sid: str, text: str, by: str) -> Session:
+    async def send(
+        self, sid: str, text: str, by: str, attachments: list[Attachment] | None = None
+    ) -> Session:
         s = self._require(sid)
+        files = attachments or []
+        data = {"attachments": [a.public() for a in files]} if files else {}
+        if files and s.source == "viktor":
+            raise MediaError("Files can only be sent to Claude Code sessions.")
         if s.source == "demo" and self.demo:
-            asyncio.create_task(self.demo.send(s.id, text, by))
+            asyncio.create_task(self.demo.send(s.id, text, by, data))
         elif s.source == "viktor" and self.viktor:
             await self.viktor.send(s.id, text, by)
             await self._emit(SessionEvent(session_id=s.id, kind="user", text=text, by=by))
             await self._update(s.id, {"status": Status.WORKING, "status_reason": "waiting for Viktor"})
         elif s.source == "claude-code":
             run = self.runs.get(s.id)
+            content = content_for(text, files, self._screen_note(s.id))
             if run is None:
                 run = await self._resume(s)
-                await run.start(text)
-                await self._emit(SessionEvent(session_id=s.id, kind="user", text=text, by=by))
+                await run.start(text, content)
+                await self._emit(SessionEvent(session_id=s.id, kind="user", text=text, by=by, data=data))
             else:
-                await run.send(text, by=by)
+                await run.send(text, by=by, content=content, data=data)
         return self.sessions[s.id]
 
-    async def start_session(self, cwd: str, prompt: str, by: str, title: str | None = None) -> Session:
+    async def start_session(
+        self,
+        cwd: str,
+        prompt: str,
+        by: str,
+        title: str | None = None,
+        attachments: list[Attachment] | None = None,
+    ) -> Session:
+        files = attachments or []
         cwd = os.path.expanduser(cwd)
         if not os.path.isdir(cwd):
             raise ValueError(f"{cwd} is not a directory")
@@ -148,15 +170,25 @@ class SessionManager:
         self.sessions[sid] = s
         self.events[sid] = deque(maxlen=300)
         await self._publish_session(s)
-        await self._emit(SessionEvent(session_id=sid, kind="user", text=prompt, by=by))
-        run = claude_code.ManagedRun(sid, cwd, self.settings.permission_mode, self._emit, self._update)
+        data = {"attachments": [a.public() for a in files]} if files else {}
+        await self._emit(SessionEvent(session_id=sid, kind="user", text=prompt, by=by, data=data))
+        run = claude_code.ManagedRun(
+            sid,
+            cwd,
+            self.settings.permission_mode,
+            self._emit,
+            self._update,
+            screen_server=self._screen_server(sid),
+        )
         self.runs[sid] = run
-        asyncio.create_task(self._start_run(run, prompt))
+        asyncio.create_task(self._start_run(run, prompt, content_for(prompt, files)))
         return s
 
-    async def _start_run(self, run: claude_code.ManagedRun, prompt: str) -> None:
+    async def _start_run(
+        self, run: claude_code.ManagedRun, prompt: str, content: claude_code.Content
+    ) -> None:
         try:
-            await run.start(prompt)
+            await run.start(prompt, content)
         except Exception as e:  # noqa: BLE001 - e.g. Claude Code not installed or not logged in
             log.exception("could not start Claude Code")
             await self._update(
@@ -167,7 +199,13 @@ class SessionManager:
 
     async def _resume(self, s: Session) -> claude_code.ManagedRun:
         run = claude_code.ManagedRun(
-            s.id, s.cwd, self.settings.permission_mode, self._emit, self._update, resume=s.id
+            s.id,
+            s.cwd,
+            self.settings.permission_mode,
+            self._emit,
+            self._update,
+            resume=s.id,
+            screen_server=self._screen_server(s.id),
         )
         self.runs[s.id] = run
         self.claude_alias[s.id] = s.id
@@ -241,6 +279,56 @@ class SessionManager:
     async def record_decision(self, d: Decision) -> None:
         self.decisions.append(d)
         await self.hub.publish("decision", d.model_dump(mode="json"))
+
+    # ------------------------------------------------------------ screen
+    async def share_screen(self, share_id: str, session_ids: list[str], by: str) -> dict[str, Any]:
+        sids = []
+        for sid in session_ids:
+            s = self._require(sid)
+            if s.source == "viktor":
+                raise MediaError("The screen can only be shared with Claude Code sessions.")
+            sids.append(s.id)
+        added = set(sids) - self.screen.sessions
+        self.screen.start(share_id, sids, by)
+        for sid in added:
+            await self._emit(SessionEvent(session_id=sid, kind="note", text=f"{by} shared their screen."))
+        await self.hub.publish("screen", self.screen.public())
+        return self.screen.public()
+
+    async def stop_screen(self) -> None:
+        told = set(self.screen.sessions)
+        self.screen.stop()
+        for sid in told:
+            await self._emit(SessionEvent(session_id=sid, kind="note", text="Screen sharing stopped."))
+        await self.hub.publish("screen", self.screen.public())
+
+    async def screen_attachment(self) -> Attachment:
+        frame = self.screen.latest()
+        if not frame:
+            raise MediaError("Nobody is sharing their screen. Share it from Parley first.")
+
+        async def chunks():
+            yield frame
+
+        return await self.media.save("screen.jpg", chunks())
+
+    async def _watch_screen(self) -> None:
+        """A closed tab can't say it stopped sharing; its frames just stop coming."""
+        while True:
+            await asyncio.sleep(3)
+            if self.screen.stale:
+                await self.stop_screen()
+
+    def _screen_note(self, sid: str) -> str:
+        if not self.screen.shared_with(sid):
+            return ""
+        return "The human is sharing their screen. Look with the view_screen tool (MCP server parley) when it helps."
+
+    def _screen_server(self, sid: str) -> Any:
+        async def looked() -> None:
+            await self._emit(SessionEvent(session_id=sid, kind="note", text="Looked at the shared screen."))
+
+        return screen_server(self.screen, sid, looked)
 
     # ------------------------------------------------------------ internals
     def _require(self, sid: str | None) -> Session:

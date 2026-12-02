@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Announcement, Artifact, Config, Decision, Recap, Session, SessionEvent } from "../types";
+import type { Announcement, Artifact, Config, Decision, Recap, Screen, Session, SessionEvent } from "../types";
 
 export type StageTab = "live" | "screen";
 
@@ -12,6 +12,8 @@ interface State {
   artifact: Artifact | null;
   artifactUnseen: boolean;
   recaps: Recap[];
+  screen: Screen;
+  sharingHere: boolean; // this tab holds the capture
   announcements: (Announcement & { at: number })[];
   focusId: string | null;
   tab: StageTab;
@@ -21,13 +23,14 @@ interface State {
 
   setConfig: (c: Config) => void;
   setConnected: (v: boolean) => void;
-  snapshot: (s: { sessions: Session[]; decisions: Decision[]; artifacts: Artifact[]; recaps: Recap[] }) => void;
+  snapshot: (s: { sessions: Session[]; decisions: Decision[]; artifacts: Artifact[]; recaps: Recap[]; screen: Screen }) => void;
   upsertSession: (s: Session) => void;
   addEvent: (e: SessionEvent) => void;
   setEvents: (id: string, evs: SessionEvent[]) => void;
   addDecision: (d: Decision) => void;
   showArtifact: (a: Artifact) => void;
   addRecap: (r: Recap) => void;
+  setScreen: (s: Screen) => void;
   announce: (a: Announcement) => void;
   focus: (id: string | null) => void;
   setTab: (t: StageTab) => void;
@@ -46,6 +49,8 @@ export const useStore = create<State>((set) => ({
   artifact: null,
   artifactUnseen: false,
   recaps: [],
+  screen: { active: false, by: "", sessions: [] },
+  sharingHere: false,
   announcements: [],
   focusId: null,
   tab: "live",
@@ -55,11 +60,12 @@ export const useStore = create<State>((set) => ({
 
   setConfig: (config) => set({ config }),
   setConnected: (connected) => set({ connected }),
-  snapshot: ({ sessions, decisions, artifacts, recaps }) =>
+  snapshot: ({ sessions, decisions, artifacts, recaps, screen }) =>
     set((st) => ({
       sessions: Object.fromEntries(sessions.map((s) => [s.id, s])),
       decisions,
       recaps,
+      screen,
       artifact: artifacts[artifacts.length - 1] ?? st.artifact,
       focusId: st.focusId ?? sessions[0]?.id ?? null,
     })),
@@ -82,6 +88,7 @@ export const useStore = create<State>((set) => ({
       artifactUnseen: !st.follow,
     })),
   addRecap: (r) => set((st) => ({ recaps: [...st.recaps, r].slice(-20) })),
+  setScreen: (screen) => set({ screen }),
   announce: (a) => set((st) => ({ announcements: [...st.announcements, { ...a, at: Date.now() }].slice(-30) })),
   focus: (focusId) => set({ focusId }),
   setTab: (tab) => set((st) => ({ tab, artifactUnseen: tab === "screen" ? false : st.artifactUnseen })),

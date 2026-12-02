@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { ago, md } from "../lib/format";
 import { useStore } from "../lib/store";
-import type { Decision, Session, SessionEvent } from "../types";
+import type { Attachment, Decision, Session, SessionEvent } from "../types";
 import { ArtifactView } from "./ArtifactView";
+import { AttachButtons, AttachmentChip, AttachmentTray, ShareScreenButton, useAttachments, useDrafts } from "./Attach";
 import { DecisionCard } from "./Feed";
 import { Empty, shownStatus, SourceIcon, StatusPill, Verified } from "./ui";
 
@@ -47,7 +48,7 @@ export function Stage() {
       </div>
       {s.pending_approval && <ApprovalCard s={s} />}
       {tab === "live" ? <LiveView s={s} /> : <ArtifactView artifact={artifact} />}
-      {tab === "live" && <Composer s={s} />}
+      {tab === "live" && <Composer key={s.id} s={s} />}
     </main>
   );
 }
@@ -86,6 +87,7 @@ function StageHeader({ s }: { s: Session }) {
         <button className="btn btn-ghost btn-sm" onClick={() => show("transcript")} disabled={busy === "transcript"}>
           <ScrollText size={14} /> Transcript
         </button>
+        <ShareScreenButton s={s} />
         {isHost && s.status === "working" && (s.managed || s.source === "demo") && (
           <button className="btn btn-ghost btn-sm danger" onClick={() => api.stop(s.id)}>
             <Octagon size={14} /> Stop
@@ -211,7 +213,14 @@ function EventRow({ e }: { e: SessionEvent }) {
     return (
       <div className="ev ev-user">
         <div className="ev-who">{e.by && !e.by.startsWith("parley") ? e.by : "You"}</div>
-        <div className="ev-bubble">{e.text}</div>
+        {Array.isArray(e.data?.attachments) && (
+          <div className="att-tray">
+            {(e.data.attachments as Attachment[]).map((a) => (
+              <AttachmentChip key={a.id} a={a} />
+            ))}
+          </div>
+        )}
+        {e.text && <div className="ev-bubble">{e.text}</div>}
       </div>
     );
   return (
@@ -225,21 +234,24 @@ function EventRow({ e }: { e: SessionEvent }) {
 function Composer({ s }: { s: Session }) {
   const name = useStore((st) => st.name) || "you";
   const isHost = useStore((st) => st.config?.is_host);
-  const [text, setText] = useState("");
+  const text = useDrafts((d) => d.text[s.id] ?? "");
+  const setText = (t: string) => useDrafts.setState((d) => ({ text: { ...d.text, [s.id]: t } }));
   const [held, setHeld] = useState<Decision | null>(null);
+  const att = useAttachments(s.id);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   if (!isHost) return <div className="composer composer-guest">Talk on the call to steer sessions. Only the host can type to them.</div>;
 
   const send = async (force = false) => {
-    if (!text.trim()) return;
+    if (busy || att.busy || (!text.trim() && !att.ids.length)) return;
     setBusy(true);
     setErr(null);
     try {
-      const r = await api.send(s.id, text.trim(), name, !force);
+      const r = await api.send(s.id, text.trim(), name, !force, att.ids);
       if (r.forwarded) {
         setText("");
+        att.clear();
         setHeld(null);
       } else setHeld(r.decision ?? null);
     } catch (e) {
@@ -250,7 +262,7 @@ function Composer({ s }: { s: Session }) {
   };
 
   return (
-    <div className="composer-wrap">
+    <div className={`composer-wrap${att.dragging ? " dropping" : ""}`} {...att.drop}>
       {held && (
         <div className="held">
           <DecisionCard d={held} compact />
@@ -265,9 +277,12 @@ function Composer({ s }: { s: Session }) {
         </div>
       )}
       {err && <div className="form-error">{err}</div>}
+      <AttachmentTray att={att} />
       <div className="composer">
+        {s.source !== "viktor" && <AttachButtons att={att} onError={setErr} />}
         <textarea
           rows={1}
+          onPaste={att.onPaste}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -281,7 +296,7 @@ function Composer({ s }: { s: Session }) {
             }
           }}
         />
-        <button className="send" disabled={!text.trim() || busy} onClick={() => send()} aria-label="Send">
+        <button className="send" disabled={(!text.trim() && !att.ids.length) || busy || att.busy} onClick={() => send()} aria-label="Send">
           <ArrowUp size={16} />
         </button>
       </div>

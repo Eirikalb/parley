@@ -19,17 +19,19 @@ import logging
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..screen import TOOL as SCREEN_TOOL
 from .models import Approval, Session, SessionEvent, Status, new_id, now_ms
 
 log = logging.getLogger("parley.claude")
 
 TAIL_BYTES = 256 * 1024
+MAX_SCAN_BYTES = 32 * 1024 * 1024  # how far to look past lines made huge by embedded images
 HEAD_BYTES = 96 * 1024
 WORKING_WINDOW_S = 20  # a transcript written to this recently is "working"
 STALLED_AFTER_S = 180
@@ -199,10 +201,13 @@ def read_transcript(path: Path) -> tuple[TranscriptInfo, float]:
     size = path.stat().st_size
     mtime = path.stat().st_mtime
     with path.open("rb") as f:
-        head = f.read(min(size, HEAD_BYTES)).decode("utf-8", "replace").splitlines()
-        if size > HEAD_BYTES:
-            f.seek(max(0, size - TAIL_BYTES))
-            tail = f.read().decode("utf-8", "replace").splitlines()[1:]
+        raw = f.read(min(size, HEAD_BYTES))
+        # An attached image can make the first message far longer than the window. Read that line to its end.
+        if len(raw) < size and not raw.endswith(b"\n"):
+            raw += f.readline(MAX_SCAN_BYTES)
+        head = raw.decode("utf-8", "replace").splitlines()
+        if size > len(raw):
+            tail = _tail_lines(f, size, len(raw))
         else:
             tail = []
     info = parse_lines(sid, head)
@@ -218,6 +223,19 @@ def read_transcript(path: Path) -> tuple[TranscriptInfo, float]:
     if not info.title:
         info.title = (info.first_prompt or "Untitled session")[:70]
     return info, mtime
+
+
+def _tail_lines(f: Any, size: int, head_size: int) -> list[str]:
+    """Whole lines from the end of the file, looking further back until there is a conversation turn."""
+    window = TAIL_BYTES
+    while True:
+        start = max(0, size - window)
+        f.seek(start)
+        lines = f.read().decode("utf-8", "replace").splitlines()[1 if start else 0 :]
+        turn = any('"type":"user"' in x or '"type":"assistant"' in x for x in (y.replace('": "', '":"') for y in lines))
+        if turn or start <= head_size or window >= MAX_SCAN_BYTES:
+            return lines
+        window *= 4
 
 
 def to_session(info: TranscriptInfo, mtime: float) -> Session:
@@ -288,6 +306,13 @@ Emit = Callable[[SessionEvent], Awaitable[None]]
 Update = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
+Content = str | list[dict[str, Any]]
+
+
+async def _user_message(content: Content) -> AsyncIterator[dict[str, Any]]:
+    yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+
+
 class ManagedRun:
     """A Claude Code session Parley drives through the Agent SDK."""
 
@@ -299,6 +324,7 @@ class ManagedRun:
         emit: Emit,
         update: Update,
         resume: str | None = None,
+        screen_server: Any = None,
     ):
         self.parley_id = parley_id
         self.cwd = cwd
@@ -306,6 +332,7 @@ class ManagedRun:
         self.emit = emit
         self.update = update
         self.resume = resume
+        self.screen_server = screen_server
         self.claude_session_id: str | None = resume
         self.client = None
         self.reader: asyncio.Task | None = None
@@ -366,7 +393,7 @@ class ManagedRun:
         item[1].set_result((allow, note))
         return True
 
-    async def start(self, prompt: str) -> None:
+    async def start(self, prompt: str, content: Content | None = None) -> None:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
         sdk_mode = (
@@ -380,13 +407,21 @@ class ManagedRun:
             resume=self.resume,
             can_use_tool=self._can_use_tool,
             setting_sources=["user", "project", "local"],
+            mcp_servers={"parley": self.screen_server} if self.screen_server else {},
+            # Sharing the screen with the session is the approval.
+            allowed_tools=[SCREEN_TOOL] if self.screen_server else [],
+            # One line from Claude Code can carry several images; the default limit of 1 MB ends the run.
+            max_buffer_size=64 * 1024 * 1024,
         )
         self.client = ClaudeSDKClient(options=options)
         await self.client.connect()
         self.reader = asyncio.create_task(self._read())
-        await self.send(prompt, by="parley-start")
+        await self.send(prompt, by="parley-start", content=content)
 
-    async def send(self, text: str, by: str = "") -> None:
+    async def send(
+        self, text: str, by: str = "", content: Content | None = None, data: dict[str, Any] | None = None
+    ) -> None:
+        """`text` is what people see. `content` is what Claude gets when that is more than the text."""
         if not self.client:
             raise RuntimeError("run not started")
         self.busy = True
@@ -395,8 +430,11 @@ class ManagedRun:
             {"status": Status.WORKING, "status_reason": "thinking", "last_user": text, "verified": None},
         )
         if by != "parley-start":
-            await self.emit(SessionEvent(session_id=self.parley_id, kind="user", text=text, by=by))
-        await self.client.query(text)
+            await self.emit(SessionEvent(session_id=self.parley_id, kind="user", text=text, by=by, data=data or {}))
+        if content is None or isinstance(content, str):
+            await self.client.query(content or text)
+        else:
+            await self.client.query(_user_message(content))
 
     async def interrupt(self) -> None:
         if self.client:
