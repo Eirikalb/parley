@@ -1,5 +1,5 @@
-import { ShieldCheck, ShieldQuestion } from "lucide-react";
-import type { ReactNode } from "react";
+import { PackageCheck, ShieldCheck, ShieldQuestion, Timer } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 import { hue, initials } from "../lib/format";
 import type { Session, Status } from "../types";
 
@@ -26,6 +26,33 @@ export function StatusPill({ status }: { status: Status }) {
     <span className={`pill pill-${status}`}>
       <StatusDot status={status} />
       {STATUS_LABEL[status]}
+    </span>
+  );
+}
+
+/** The current request's deliverable: what came back, or how long it has left. */
+export function Deliverable({ s }: { s: Session }) {
+  const [now, setNow] = useState(Date.now());
+  const due = s.deliver_by ?? null;
+  useEffect(() => {
+    if (!due || s.delivered) return;
+    const t = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, [due, s.delivered]);
+  const d = s.delivered;
+  if (d) {
+    const what = { pr: "PR delivered", file: "file delivered", changes: "changes shown", message: "reply shown" }[d.kind];
+    return (
+      <span className={`badge ${d.by_parley ? "badge-warn" : "badge-ok"}`} title={`${d.title}${d.summary ? ` · ${d.summary}` : ""}`}>
+        <PackageCheck size={12} /> {what}
+      </span>
+    );
+  }
+  if (!due) return null;
+  const left = Math.ceil((due - now) / 60000);
+  return (
+    <span className={`badge ${left > 0 ? "" : "badge-warn"}`} title="Every request ends in a pull request or a file to review, on screen, by then.">
+      <Timer size={12} /> {left > 0 ? `deliverable due in ${left} min` : "deliverable overdue"}
     </span>
   );
 }

@@ -23,6 +23,7 @@ The first run builds the web app and opens it in your browser. Paste a Gemini ke
 - **Approvals by voice, done carefully.** When a session wants to run a command, Parley says what it does in plain words and waits for an explicit yes. Silence is never a yes. You can also click Approve.
 - **Doesn't take "done" on faith.** A session saying it's done is a claim. Parley checks the transcript for evidence (tests that passed, a build that ran) and says *verified* or *it says it's done, but I see no evidence it checked*.
 - **Pushes back.** Before forwarding something destructive or contradicted by the evidence (*"just force-push it"* when tests are failing), it says what worries it and asks you to confirm.
+- **Every request ends in something to review.** When you ask for something to be done, the session it goes to must hand back a pull request that can be merged, or a file (a plan, a diagram, a write-up), within five minutes. It puts the result on everyone's screen with Parley's `deliver` tool. A minute before the deadline it is told to wrap up; if nothing comes, Parley shows its changes itself. Run with `--follow origin/main` and what you merge is live in Parley within a minute.
 - **Shows instead of reading.** Code, paths, URLs and diffs never get read aloud. *"Show me the diff"* puts it on everyone's screen.
 - **Show it what you see.** Attach, paste or drop images, videos, PDFs, notebooks or any other file; take a screenshot, record a clip, or share your screen live with a session so Claude can look when it needs to.
 - **A call that doesn't hang up.** The call lives above the whole interface, so clicking around, switching sessions or opening a diff never ends it. *Esc* stops Parley talking without hanging up. There's push-to-talk (hold Space) and a quiet mode.
@@ -136,6 +137,8 @@ Keys pasted into the browser go to `~/.parley/.env`, never into the repository. 
 | `PARLEY_VOICE` | `Zubenelgenubi` | Gemini voice |
 | `PARLEY_STANCE` | `direct` | `gentle`, `direct` or `devils-advocate` |
 | `PARLEY_SILENCE_MS` | `900` | How long a pause ends your turn. Longer means fewer cut-offs while you think |
+| `PARLEY_DELIVER_S` | `300` | Every request ends in a pull request or a file to review, on screen, within this many seconds. The session is told to wrap up a minute before |
+| `PARLEY_FOLLOW` | | A branch to follow, e.g. `origin/main`: whatever merges there goes live within a minute (same as `parley up --follow`) |
 | `PARLEY_PERMISSION_MODE` | `default` | `default` (ask for edits and commands), `acceptEdits`, `bypassPermissions` |
 | `LIVEKIT_URL` / `_API_KEY` / `_API_SECRET` | local dev server | LiveKit Cloud works too |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Where to find transcripts |

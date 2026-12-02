@@ -12,19 +12,21 @@ import asyncio
 import logging
 import os
 from collections import deque
+from pathlib import Path
 from typing import Any
 
+from .. import delivery
 from ..artifacts import diff_artifact, file_artifact, message_artifact, transcript_artifact
 from ..config import Settings
 from ..jev.client import JevClient
 from ..jev.decisions import triage
 from ..media import Attachment, MediaError, MediaStore, content_for
 from ..pulls import pr_artifact
-from ..screen import ScreenShare, screen_server
+from ..screen import ScreenShare, screen_tool
 from ..server.hub import Hub
 from . import claude_code
 from .demo import DEMO_DIFFS, DemoSource, seed_sessions
-from .models import Artifact, Decision, Recap, Session, SessionEvent, Status, now_ms
+from .models import Artifact, Decision, Delivery, Recap, Session, SessionEvent, Status, now_ms
 
 log = logging.getLogger("parley.sessions")
 
@@ -56,6 +58,7 @@ class SessionManager:
         self.demo: DemoSource | None = None
         self.viktor = None
         self._tasks: list[asyncio.Task] = []
+        self._clocks: dict[str, asyncio.Task] = {}  # session id -> its request's delivery clock
         self._baselined = False
 
     # ------------------------------------------------------------ lifecycle
@@ -80,7 +83,7 @@ class SessionManager:
         self._baselined = self.settings.demo
 
     async def stop(self) -> None:
-        for t in self._tasks:
+        for t in [*self._tasks, *self._clocks.values()]:
             t.cancel()
         for run in self.runs.values():
             await run.close()
@@ -138,9 +141,11 @@ class SessionManager:
             content = content_for(text, files, self._screen_note(s.id))
             if run is None:
                 run = await self._resume(s)
+                await self._arm(s.id)
                 await run.start(text, content)
                 await self._emit(SessionEvent(session_id=s.id, kind="user", text=text, by=by, data=data))
             else:
+                await self._arm(s.id)
                 await run.send(text, by=by, content=content, data=data)
         return self.sessions[s.id]
 
@@ -176,14 +181,10 @@ class SessionManager:
         data = {"attachments": [a.public() for a in files]} if files else {}
         await self._emit(SessionEvent(session_id=sid, kind="user", text=prompt, by=by, data=data))
         run = claude_code.ManagedRun(
-            sid,
-            cwd,
-            self.settings.permission_mode,
-            self._emit,
-            self._update,
-            screen_server=self._screen_server(sid),
+            sid, cwd, self.settings.permission_mode, self._emit, self._update, **self._delivery_kit(sid)
         )
         self.runs[sid] = run
+        await self._arm(sid)
         asyncio.create_task(self._start_run(run, prompt, content_for(prompt, files)))
         return s
 
@@ -211,7 +212,7 @@ class SessionManager:
             self._emit,
             self._update,
             resume=s.id,
-            screen_server=self._screen_server(s.id),
+            **self._delivery_kit(s.id),
         )
         self.runs[s.id] = run
         self.claude_alias[s.id] = s.id
@@ -275,10 +276,117 @@ class SessionManager:
             art = message_artifact(s)
         else:
             raise ValueError("nothing to show")
+        return await self._put_on_screen(art, by)
+
+    async def _put_on_screen(self, art: Artifact, by: str) -> Artifact:
         art.shown_by = by
         self.artifacts.append(art)
         await self.hub.publish("artifact.show", art.model_dump(mode="json"))
         return art
+
+    # ------------------------------------------------------------ delivery
+    def _delivery_kit(self, sid: str) -> dict[str, Any]:
+        """What every session Parley drives gets: the contract, and the tool to deliver with."""
+
+        async def on_deliver(args: dict[str, Any]) -> str:
+            return await self.deliver(sid, args)
+
+        return {
+            "tools": [delivery.deliver_tool(on_deliver), self._screen_tool(sid)],
+            "brief": delivery.brief(self.settings.deliver_deadline_s),
+        }
+
+    def _owes(self, s: Session) -> bool:
+        return s.deliver_by is not None and s.delivered is None
+
+    async def _arm(self, sid: str) -> None:
+        """A new request: its deliverable is due in a few minutes, whatever came before."""
+        if old := self._clocks.pop(sid, None):
+            old.cancel()
+        s = self.sessions[sid]
+        s.delivered = None
+        s.deliver_by = now_ms() + self.settings.deliver_deadline_s * 1000
+        await self._publish_session(s)
+        self._clocks[sid] = asyncio.create_task(self._clock(sid))
+
+    async def _clock(self, sid: str) -> None:
+        cfg = self.settings
+        try:
+            await asyncio.sleep(min(cfg.deliver_nudge_s, cfg.deliver_deadline_s))
+            s = self.sessions.get(sid)
+            run = self.runs.get(sid)
+            if s and self._owes(s) and run and run.busy:
+                await run.send(delivery.nudge(cfg.deliver_deadline_s, cfg.deliver_nudge_s), by="parley")
+            await asyncio.sleep(max(0, cfg.deliver_deadline_s - cfg.deliver_nudge_s))
+            s = self.sessions.get(sid)
+            if s and self._owes(s):
+                await self._settle(sid, "ran out of time without delivering", keep_clock=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a broken clock must not take the session with it
+            log.exception("delivery clock failed for %s", sid)
+
+    async def deliver(self, sid: str, args: dict[str, Any]) -> str:
+        """The session's own deliverable: show it to everyone and mark the request delivered."""
+        s = self._require(sid)
+        kind = args.get("kind")
+        summary = " ".join(str(args.get("summary") or "").split())[:400]
+        if kind == "pr":
+            if not args.get("number"):
+                raise ValueError("kind 'pr' needs the pull request number")
+            art = await pr_artifact(s, int(args["number"]))
+            if art.pr is None:  # pr_artifact says in the content what went wrong
+                raise ValueError(f"Parley could not load that pull request {art.content[:300]}")
+        elif kind == "file":
+            path = str(args.get("path") or "")
+            root = Path(os.path.expanduser(s.cwd)).resolve()
+            target = (root / path).resolve()
+            if not path or root not in target.parents or not target.is_file():
+                raise ValueError(f"no file at {path!r} in the session's working directory")
+            art = file_artifact(s, path)
+        else:
+            raise ValueError("kind must be 'pr' or 'file'")
+        art = await self._put_on_screen(art, s.title)
+        await self._delivered(s, Delivery(kind=kind, title=art.title, summary=summary, artifact_id=art.id))
+        return "Delivered: it is on the human's screen now. Finish with a one-line wrap-up."
+
+    async def _settle(self, sid: str, why: str, keep_clock: bool = False) -> None:
+        """No deliverable came. Show what the session did instead, so there is always something to review."""
+        s = self.sessions.get(sid)
+        if not s or not self._owes(s):
+            return
+        art = await self.show("diff", sid, "Parley")
+        if not art.content.strip() or art.content.startswith("("):
+            art = await self.show("message", sid, "Parley")
+            kind = "message"
+        else:
+            kind = "changes"
+        await self._delivered(
+            s, Delivery(kind=kind, title=art.title, summary=why, artifact_id=art.id, by_parley=True), keep_clock
+        )
+
+    async def _delivered(self, s: Session, d: Delivery, keep_clock: bool = False) -> None:
+        if not keep_clock and (clock := self._clocks.pop(s.id, None)) and clock is not asyncio.current_task():
+            clock.cancel()
+        s.delivered = d
+        await self._publish_session(s)
+        text = (
+            f"Parley put its {'changes' if d.kind == 'changes' else 'last reply'} on screen: the session {d.summary}."
+            if d.by_parley
+            else f"Delivered {'pull request' if d.kind == 'pr' else 'a file'}: {d.title}. {d.summary}".strip()
+        )
+        await self._emit(SessionEvent(session_id=s.id, kind="note", text=text, data={"delivery": d.model_dump()}))
+        await self.hub.publish(
+            "announcement",
+            {
+                "session_id": s.id,
+                "session": s.spoken_label(),
+                "category": "delivered",
+                "urgency": 0.6,
+                "verified": s.verified,
+                "summary": _delivery_news(s, d),
+            },
+        )
 
     async def add_recap(self, room: str, text: str) -> Recap:
         r = Recap(room=room, text=text)
@@ -334,11 +442,11 @@ class SessionManager:
             return ""
         return "The human is sharing their screen. Look with the view_screen tool (MCP server parley) when it helps."
 
-    def _screen_server(self, sid: str) -> Any:
+    def _screen_tool(self, sid: str) -> Any:
         async def looked() -> None:
             await self._emit(SessionEvent(session_id=sid, kind="note", text="Looked at the shared screen."))
 
-        return screen_server(self.screen, sid, looked)
+        return screen_tool(self.screen, sid, looked)
 
     # ------------------------------------------------------------ internals
     def _require(self, sid: str | None) -> Session:
@@ -366,6 +474,9 @@ class SessionManager:
                 setattr(s, k, v)
         s.last_activity = now_ms()
         await self._publish_session(s)
+        if s.status != before and s.status in (Status.DONE, Status.ERROR) and self._owes(s):
+            # The session handed back without delivering. What it did is still worth a look.
+            await self._settle(s.id, "ended its turn without delivering")
         if s.status != before or fields.get("pending_approval"):
             await self._on_transition(s, before)
 
@@ -475,5 +586,14 @@ def _announcement(s: Session, category: str, verified: bool | None) -> str:
             False: "It says it's done, but I see no evidence it ran tests or checked its work.",
             None: "",
         }[verified]
-        return f"{s.spoken_label()} finished: {first_sentence}. {proof}".strip()
+        shown = " Its deliverable is on your screen." if s.delivered else ""
+        return f"{s.spoken_label()} finished: {first_sentence}. {proof}{shown}".strip()
     return f"{s.spoken_label()}: {first_sentence}"
+
+
+def _delivery_news(s: Session, d: Delivery) -> str:
+    if d.by_parley:
+        what = "its changes so far" if d.kind == "changes" else "its last reply"
+        return f"{s.spoken_label()} {d.summary}. I put {what} on your screen to review."
+    what = "a pull request" if d.kind == "pr" else "a file"
+    return f"{s.spoken_label()} delivered {what}, now on your screen: {d.summary or d.title}"

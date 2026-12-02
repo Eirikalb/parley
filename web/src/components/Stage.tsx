@@ -8,7 +8,7 @@ import { ArtifactView } from "./ArtifactView";
 import { AttachButtons, AttachmentTray, ShareScreenButton, useAttachments, useDrafts } from "./Attach";
 import { EventRow } from "./EventRow";
 import { DecisionCard } from "./Feed";
-import { Empty, shownStatus, SourceIcon, StatusPill, Verified } from "./ui";
+import { Deliverable, Empty, shownStatus, SourceIcon, StatusPill, Verified } from "./ui";
 
 export function Stage() {
   const focusId = useStore((s) => s.focusId);
@@ -72,6 +72,7 @@ function StageHeader({ s }: { s: Session }) {
         <h1 className="stage-title">{s.title}</h1>
         <StatusPill status={shownStatus(s)} />
         <Verified s={s} />
+        <Deliverable s={s} />
       </div>
       <div className="stage-meta">
         <SourceIcon source={s.source} />

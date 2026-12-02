@@ -37,6 +37,19 @@ export interface Session {
   cost_usd: number | null;
   turns: number;
   attention: number;
+  /** When the current request's deliverable is due (ms). Null when nothing was asked. */
+  deliver_by?: number | null;
+  delivered?: Delivery | null;
+}
+
+export interface Delivery {
+  kind: "pr" | "file" | "changes" | "message";
+  title: string;
+  summary: string;
+  artifact_id: string;
+  /** Parley showed it because the session didn't deliver in time. */
+  by_parley: boolean;
+  at: number;
 }
 
 export type EventKind = "user" | "assistant" | "tool" | "tool_result" | "status" | "approval" | "result" | "error" | "note";

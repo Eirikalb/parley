@@ -96,9 +96,9 @@ class ScreenShare:
         return {"active": bool(self.share_id), "by": self.by, "sessions": sorted(self.sessions)}
 
 
-def screen_server(share: ScreenShare, sid: str, on_look: Callable[[], Awaitable[None]]) -> Any:
-    """An in-process MCP server giving one session a tool to look at the shared screen."""
-    from claude_agent_sdk import ToolAnnotations, create_sdk_mcp_server, tool
+def screen_tool(share: ScreenShare, sid: str, on_look: Callable[[], Awaitable[None]]) -> Any:
+    """The tool one session looks at the shared screen with (served in Parley's MCP server)."""
+    from claude_agent_sdk import ToolAnnotations, tool
 
     @tool(
         "view_screen",
@@ -139,4 +139,4 @@ def screen_server(share: ScreenShare, sid: str, on_look: Callable[[], Awaitable[
             )
         return {"content": content}
 
-    return create_sdk_mcp_server("parley", tools=[view_screen])
+    return view_screen

@@ -25,7 +25,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..screen import TOOL as SCREEN_TOOL
 from .models import Approval, Session, SessionEvent, Status, new_id, now_ms
 
 log = logging.getLogger("parley.claude")
@@ -324,7 +323,8 @@ class ManagedRun:
         emit: Emit,
         update: Update,
         resume: str | None = None,
-        screen_server: Any = None,
+        tools: list[Any] | None = None,
+        brief: str = "",
     ):
         self.parley_id = parley_id
         self.cwd = cwd
@@ -332,7 +332,8 @@ class ManagedRun:
         self.emit = emit
         self.update = update
         self.resume = resume
-        self.screen_server = screen_server
+        self.tools = tools or []  # Parley's own tools for this session, served as MCP server "parley"
+        self.brief = brief  # appended to Claude Code's system prompt
         self.claude_session_id: str | None = resume
         self.client = None
         self.reader: asyncio.Task | None = None
@@ -394,7 +395,7 @@ class ManagedRun:
         return True
 
     async def start(self, prompt: str, content: Content | None = None) -> None:
-        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, create_sdk_mcp_server
 
         sdk_mode = (
             "default"
@@ -407,9 +408,12 @@ class ManagedRun:
             resume=self.resume,
             can_use_tool=self._can_use_tool,
             setting_sources=["user", "project", "local"],
-            mcp_servers={"parley": self.screen_server} if self.screen_server else {},
-            # Sharing the screen with the session is the approval.
-            allowed_tools=[SCREEN_TOOL] if self.screen_server else [],
+            system_prompt={"type": "preset", "preset": "claude_code", "append": self.brief}
+            if self.brief
+            else None,
+            mcp_servers={"parley": create_sdk_mcp_server("parley", tools=self.tools)} if self.tools else {},
+            # Parley's own tools only report back to Parley; they never need an approval.
+            allowed_tools=[f"mcp__parley__{t.name}" for t in self.tools],
             # One line from Claude Code can carry several images; the default limit of 1 MB ends the run.
             max_buffer_size=64 * 1024 * 1024,
         )

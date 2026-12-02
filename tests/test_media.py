@@ -11,7 +11,7 @@ from pypdf import PdfWriter
 
 from parley import media
 from parley.media import Attachment, MediaStore, content_for, prepare, safe_name
-from parley.screen import ScreenShare, screen_server
+from parley.screen import ScreenShare, screen_tool
 from parley.sessions import claude_code
 
 
@@ -217,15 +217,13 @@ def test_a_still_screen_stays_visible():
 
 
 async def test_the_tool_returns_an_image_or_says_it_cannot(monkeypatch):
-    import claude_agent_sdk
 
-    monkeypatch.setattr(claude_agent_sdk, "create_sdk_mcp_server", lambda name, tools: tools[0])
     s, looked = ScreenShare(), []
 
     async def on_look():
         looked.append(1)
 
-    view = screen_server(s, "a", on_look).handler
+    view = screen_tool(s, "a", on_look).handler
     assert (await view({}))["is_error"] and not looked
     s.start("share-123", ["a"], "Kari")
     s.add("share-123", frame("red"))

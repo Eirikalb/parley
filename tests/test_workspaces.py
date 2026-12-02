@@ -156,7 +156,7 @@ def test_api_creates_and_starts(client, repo, monkeypatch):
 
     started = []
 
-    async def start(run, prompt, content):
+    async def start(run, prompt, content=None):
         started.append((run.cwd, prompt, content))
 
     monkeypatch.setattr(client.app.state.manager, "_start_run", start)
