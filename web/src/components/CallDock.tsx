@@ -104,6 +104,16 @@ function Live() {
           </div>
         )}
         {call.error && <div className="captions warn">{call.error}</div>}
+        {call.micError && (
+          <div className="captions warn" role="alert">
+            {call.micError}{" "}
+            {window.isSecureContext && (
+              <button className="linkish" onClick={call.retryMic}>
+                Try again
+              </button>
+            )}
+          </div>
+        )}
         <Captions agentIdentity={va.agent?.identity} />
         <TypeToParley />
       </div>
@@ -131,7 +141,7 @@ function Live() {
         ) : (
           <button className={`ctl${call.micOn ? "" : " off"}`} onClick={() => call.setMic(!call.micOn)} title="Mute or unmute">
             {call.micOn ? <Mic size={16} /> : <MicOff size={16} />}
-            <span>{call.micOn ? "Mic on" : "Muted"}</span>
+            <span>{call.micOn ? "Mic on" : call.micError ? "No mic" : "Muted"}</span>
           </button>
         )}
         <button className="ctl" onClick={() => call.setPtt(!call.ptt)} title="Switch between open mic and push to talk">
