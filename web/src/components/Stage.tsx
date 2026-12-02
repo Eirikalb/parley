@@ -115,7 +115,7 @@ function FollowToggle() {
   );
 }
 
-function ApprovalCard({ s }: { s: Session }) {
+export function ApprovalCard({ s }: { s: Session }) {
   const ap = s.pending_approval!;
   const name = useStore((st) => st.name) || "you";
   const isHost = useStore((st) => st.config?.is_host);
@@ -158,7 +158,7 @@ function ApprovalCard({ s }: { s: Session }) {
   );
 }
 
-function LiveView({ s }: { s: Session }) {
+export function LiveView({ s }: { s: Session }) {
   const events = useStore((st) => st.events[s.id]);
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -197,7 +197,7 @@ function LiveView({ s }: { s: Session }) {
   );
 }
 
-function Composer({ s }: { s: Session }) {
+export function Composer({ s, placeholder }: { s: Session; placeholder?: string }) {
   const name = useStore((st) => st.name) || "you";
   const isHost = useStore((st) => st.config?.is_host);
   const [text, setText] = useState("");
@@ -248,7 +248,7 @@ function Composer({ s }: { s: Session }) {
             setText(e.target.value);
             setHeld(null);
           }}
-          placeholder={`Message ${s.title}…  (Parley checks it first)`}
+          placeholder={placeholder ?? `Message ${s.title}…  (Parley checks it first)`}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();

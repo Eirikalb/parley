@@ -5,10 +5,12 @@ import { Header } from "./components/Header";
 import { Onboarding } from "./components/Onboarding";
 import { SessionRail } from "./components/SessionRail";
 import { Lightbox } from "./components/viewer/Lightbox";
+import { PhoneApp } from "./components/phone/PhoneApp";
 import { Stage } from "./components/Stage";
 import { Unpaired } from "./components/PhonePair";
 import { api, NotPaired } from "./lib/api";
 import { CallProvider } from "./lib/call";
+import { usePhone } from "./lib/usePhone";
 import { usePrefs } from "./lib/prefs";
 import { useStore } from "./lib/store";
 import { useServerEvents } from "./lib/useServerEvents";
@@ -20,6 +22,7 @@ export default function App() {
   const onScreen = useStore((s) => s.tab === "screen" && !!s.artifact && !!s.focusId);
   const wide = usePrefs((p) => p.wide) && onScreen;
   const [err, setErr] = useState<unknown>(null);
+  const phone = usePhone();
   useServerEvents();
 
   useEffect(() => {
@@ -33,18 +36,23 @@ export default function App() {
   if (!config) return <div className="boot" />;
   if (!name || (!config.has_voice && config.is_host)) return <Onboarding />;
 
+  // The call sits above both layouts, so turning the phone (or resizing a window) never drops it.
   return (
     <CallProvider>
-      <div className="app">
-        <Header />
-        <div className={`workspace${wide ? " wide" : ""}`}>
-          <SessionRail />
-          <Stage />
-          <Feed />
+      {phone ? (
+        <PhoneApp />
+      ) : (
+        <div className="app">
+          <Header />
+          <div className={`workspace${wide ? " wide" : ""}`}>
+            <SessionRail />
+            <Stage />
+            <Feed />
+          </div>
+          <CallDock />
+          <Lightbox />
         </div>
-        <CallDock />
-        <Lightbox />
-      </div>
+      )}
     </CallProvider>
   );
 }

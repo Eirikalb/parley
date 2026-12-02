@@ -14,7 +14,7 @@ import { earcons } from "../lib/earcons";
 import { useStore } from "../lib/store";
 import { Avatar, Kbd } from "./ui";
 
-const STATE_LABEL: Record<string, string> = {
+export const STATE_LABEL: Record<string, string> = {
   disconnected: "Waiting for Parley…",
   connecting: "Waiting for Parley…",
   "pre-connect-buffering": "Connecting…",
