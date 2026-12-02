@@ -25,6 +25,7 @@ The first run builds the web app and opens it in your browser. Paste a Gemini ke
 - **Pushes back.** Before forwarding something destructive or contradicted by the evidence (*"just force-push it"* when tests are failing), it says what worries it and asks you to confirm.
 - **Every request ends in something to review.** When you ask for something to be done, the session it goes to must hand back a pull request that can be merged, or a file (a plan, a diagram, a write-up), within five minutes. It puts the result on everyone's screen with Parley's `deliver` tool. A minute before the deadline it is told to wrap up; if nothing comes, Parley shows its changes itself. Run with `--follow origin/main` and what you merge is live in Parley within a minute.
 - **Shows instead of reading.** Code, paths, URLs and diffs never get read aloud. *"Show me the diff"* puts it on everyone's screen.
+- **Show it what you see.** Attach, paste or drop images, videos, PDFs, notebooks or any other file; take a screenshot, record a clip, or share your screen live with a session so Claude can look when it needs to.
 - **A call that doesn't hang up.** The call lives above the whole interface, so clicking around, switching sessions or opening a diff never ends it. *Esc* stops Parley talking without hanging up. There's push-to-talk (hold Space) and a quiet mode.
 - **Live collaboration.** Share the link and others join the room. Everyone hears Parley and sees the same screen. Parley listens to whoever has the floor and addresses them by name. Guests can talk and watch; only the host can approve or steer.
 
@@ -104,6 +105,25 @@ flowchart LR
 Sharing shows your sessions to everyone with the link: titles, transcripts, diffs. Only share on a network you trust.
 
 Everything that can change code on your machine is **host-only**: starting sessions, creating workspaces, steering them, approving tool calls and saving keys. Requests are host requests only when they come from the machine itself; guests get a clear "only the host can do that". Reads (Read, Grep, Glob and similar) pass without asking. Edits and shell commands ask, unless you set `PARLEY_PERMISSION_MODE=acceptEdits`. Pending approvals never time out into a yes.
+
+## Files and screen sharing
+
+Host only, and for Claude Code sessions. Uploads can be up to 500 MB, 20 per message.
+
+| You give it | Claude gets |
+|---|---|
+| JPEG, PNG, GIF, WebP | The image (first frame of an animation), scaled down only if it is too big |
+| HEIC, TIFF, BMP and other images | Converted to PNG or JPEG |
+| Video (MP4, MOV, WebM, MKV, …) and recorded clips | Up to 16 timestamped still frames. Claude takes neither video nor sound |
+| PDF, up to 100 pages and 10 MB | The whole document; bigger or locked ones as a path |
+| Text, code, SVG, up to 100 KB | The text; longer files as a path |
+| Notebooks, archives, audio, anything else | A path Claude can open with its own tools |
+
+Every file also goes in as a path to the original, kept in `~/.parley/media` for 14 days.
+
+**Share screen** lets the session you picked look at your screen through a tool, `view_screen`. Frames stay in memory on your machine (the last 30) and nothing is sent to Claude until it looks; each look shows up in the session. Other sessions and guests can't see it. Sharing ends when you stop it or close the tab. On a call, ask Parley to send your screen along with a message. That one picture is saved like any other file. A session you started in a terminal can look once Parley has resumed it, that is, after you message it from Parley.
+
+Screen capture needs a desktop browser on the host's own machine, and macOS asks for the screen recording permission once.
 
 ## Configuration
 

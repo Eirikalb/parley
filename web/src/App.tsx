@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNoStrayDrops } from "./components/Attach";
 import { CallDock } from "./components/CallDock";
 import { Feed } from "./components/Feed";
 import { Header } from "./components/Header";
@@ -26,6 +27,7 @@ export default function App() {
   }, [setConfig]);
 
   useJumpKeys();
+  useNoStrayDrops();
 
   if (err) return <div className="fatal">Can't reach the Parley server. Is <code>parley up</code> running?</div>;
   if (!config) return <div className="boot" />;

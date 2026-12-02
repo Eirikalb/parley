@@ -126,6 +126,21 @@ export interface Artifact {
   ts: number;
 }
 
+export interface Attachment {
+  id: string;
+  name: string;
+  kind: "image" | "video" | "pdf" | "text" | "file";
+  size: number;
+  note: string;
+  preview: boolean;
+}
+
+export interface Screen {
+  active: boolean;
+  by: string;
+  sessions: string[];
+}
+
 export interface Recap {
   id: string;
   room: string;

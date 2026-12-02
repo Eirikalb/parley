@@ -156,8 +156,8 @@ def test_api_creates_and_starts(client, repo, monkeypatch):
 
     started = []
 
-    async def start(run, prompt):
-        started.append((run.cwd, prompt))
+    async def start(run, prompt, content=None):
+        started.append((run.cwd, prompt, content))
 
     monkeypatch.setattr(client.app.state.manager, "_start_run", start)
     host = {"x-parley-agent": AGENT_TOKEN}
@@ -169,6 +169,11 @@ def test_api_creates_and_starts(client, repo, monkeypatch):
         "/api/workspaces", json={"cwd": str(repo), "base": "rich viewer", "prompt": "go"}, headers=host
     ).json()
     assert r["session"]["cwd"] == r["workspace"]["path"] and r["session"]["branch"] == "parley/go"
-    assert started == [(r["workspace"]["path"], "go")]
+    assert [x[:2] for x in started] == [(r["workspace"]["path"], "go")]
+    up = client.post("/api/media", content=b"hello", headers={**host, "x-parley-name": "a.txt"}).json()
+    r = client.post(
+        "/api/workspaces", json={"cwd": str(repo), "prompt": "look", "attachments": [up["id"]]}, headers=host
+    )
+    assert r.status_code == 200 and "a.txt" in str(started[-1][2])
     r = client.post("/api/workspaces", json={"cwd": str(repo), "base": "zzz"}, headers=host)
     assert r.status_code == 400 and "zzz" in r.json()["detail"]

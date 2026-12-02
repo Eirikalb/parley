@@ -132,13 +132,13 @@ class DemoSource:
         await self.update(sid, fields)
         await self.emit(SessionEvent(session_id=sid, kind=kind, text=text))  # type: ignore[arg-type]
 
-    async def send(self, sid: str, text: str, by: str) -> None:
-        await self.emit(SessionEvent(session_id=sid, kind="user", text=text, by=by))
+    async def send(self, sid: str, text: str, by: str, data: dict[str, Any] | None = None) -> None:
+        await self.emit(SessionEvent(session_id=sid, kind="user", text=text, by=by, data=data or {}))
         await self.update(
             sid, {"status": Status.WORKING, "status_reason": "thinking", "last_user": text, "verified": None}
         )
         await asyncio.sleep(2.5 + random.random() * 2)
-        reply = f"On it. I'll {text.rstrip('.').lower()[:120]} and report back with test output."
+        reply = f"On it. I'll {text.rstrip('.').lower()[:120] or 'look at that'} and report back with test output."
         await self._say(sid, "assistant", reply)
 
     async def resolve(self, sid: str, approval_id: str, allow: bool) -> bool:

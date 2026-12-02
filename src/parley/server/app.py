@@ -14,9 +14,10 @@ import logging
 import secrets
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -25,6 +26,8 @@ from ..artifacts import asset_file
 from ..config import REPO_ROOT, load_settings, save_user_keys
 from ..jev.client import JevClient
 from ..jev.decisions import assess_instruction
+from ..media import MAX_UPLOAD, MediaError
+from ..screen import MAX_FRAME_BYTES, check_frame
 from ..sessions.manager import SessionManager
 from ..sessions.models import Decision
 from ..workspaces import create_workspace, list_branches
@@ -40,12 +43,21 @@ class SendBody(BaseModel):
     text: str
     by: str = "you"
     check: bool = False  # run the instruction check before forwarding
+    attachments: list[str] = Field(default_factory=list)  # ids from /api/media
+    include_screen: bool = False  # add a picture of the shared screen
 
 
 class StartBody(BaseModel):
     cwd: str
     prompt: str
     title: str | None = None
+    by: str = "you"
+    attachments: list[str] = Field(default_factory=list)
+
+
+class ScreenBody(BaseModel):
+    share_id: str = Field(min_length=8)
+    session_ids: list[str]
     by: str = "you"
 
 
@@ -55,6 +67,7 @@ class WorkspaceBody(BaseModel):
     name: str = ""
     prompt: str = ""  # with a task, a session starts in the new workspace
     by: str = "you"
+    attachments: list[str] = Field(default_factory=list)
 
 
 class ApprovalBody(BaseModel):
@@ -215,7 +228,8 @@ def create_app() -> FastAPI:
     async def start_session(body: StartBody, request: Request):
         require_host(request)
         try:
-            s = await manager.start_session(body.cwd, body.prompt, body.by, body.title)
+            files = manager.media.get(body.attachments)
+            s = await manager.start_session(body.cwd, body.prompt, body.by, body.title, files)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return s.model_dump(mode="json")
@@ -233,8 +247,9 @@ def create_app() -> FastAPI:
         require_host(request)
         task = body.prompt.strip()
         try:
+            files = manager.media.get(body.attachments)  # before a workspace exists to clean up
             ws = await create_workspace(body.cwd, body.base, body.name, task)
-            s = await manager.start_session(ws.path, task, body.by, branch=ws.branch) if task else None
+            s = await manager.start_session(ws.path, task, body.by, attachments=files, branch=ws.branch) if task else None
         except (ValueError, OSError) as e:
             raise HTTPException(400, str(e)) from e
         if s and ws.note:
@@ -247,13 +262,23 @@ def create_app() -> FastAPI:
         s = manager.find(sid)
         if not s:
             raise HTTPException(404, "no such session")
-        if body.check:
+        try:
+            files = manager.media.get(body.attachments)
+        except MediaError as e:
+            raise HTTPException(400, str(e)) from e
+        if body.check and body.text.strip():
             stance, decision = await assess_instruction(jev, s, body.text)
             await manager.record_decision(decision)
             if stance != "proceed":
                 return {"forwarded": False, "stance": stance, "decision": decision.model_dump(mode="json")}
         try:
-            s = await manager.send(s.id, body.text, body.by)
+            if body.include_screen:
+                files.append(await manager.screen_attachment())
+            if not body.text.strip() and not files:
+                raise MediaError("nothing to send")
+            s = await manager.send(s.id, body.text, body.by, files)
+        except MediaError as e:
+            raise HTTPException(400, str(e)) from e
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"could not send: {e}") from e
         return {"forwarded": True, "session": s.model_dump(mode="json")}
@@ -284,6 +309,68 @@ def create_app() -> FastAPI:
         except (KeyError, ValueError) as e:
             raise HTTPException(400, str(e)) from e
         return art.model_dump(mode="json")
+
+    # ------------------------------------------------------------ files and screen
+    # Bodies are raw bytes plus a custom header rather than form data: a form can be posted here by any
+    # web page the host has open, and would look local. A custom header makes the browser ask first.
+    @app.post("/api/media")
+    async def upload(request: Request):
+        require_host(request)
+        name = request.headers.get("x-parley-name")
+        if not name:
+            raise HTTPException(400, "missing X-Parley-Name")
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+            raise HTTPException(413, f"files can be up to {MAX_UPLOAD // 1024 // 1024} MB")
+        try:
+            a = await manager.media.save(unquote(name), request.stream())
+        except MediaError as e:
+            raise HTTPException(400, str(e)) from e
+        return a.public()
+
+    @app.get("/api/media/{aid}/preview")
+    async def preview(aid: str, request: Request):
+        require_host(request)
+        a = manager.media.items.get(aid)
+        if not a or not a.preview:
+            raise HTTPException(404, "no preview")
+        return Response(a.preview, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/screen")
+    async def share_screen(body: ScreenBody, request: Request):
+        require_host(request)
+        try:
+            return await manager.share_screen(body.share_id, body.session_ids, body.by)
+        except MediaError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, "no such session") from e
+
+    @app.post("/api/screen/frame")
+    async def screen_frame(request: Request):
+        """A JPEG, or an empty body to say the screen hasn't changed."""
+        require_host(request)
+        data = b""
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_FRAME_BYTES:
+                raise HTTPException(413, "frame too large")
+        try:
+            if data:
+                data = await asyncio.to_thread(check_frame, data)
+        except MediaError as e:
+            raise HTTPException(400, str(e)) from e
+        try:
+            manager.screen.add(request.headers.get("x-parley-share", ""), data)
+        except MediaError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"ok": True}
+
+    @app.delete("/api/screen/{share_id}")
+    async def stop_screen(share_id: str, request: Request):
+        require_host(request)
+        if share_id == manager.screen.share_id:  # not a share that has since replaced it
+            await manager.stop_screen()
+        return {"ok": True}
 
     @app.get("/api/artifacts/{aid}/assets/{index}")
     async def asset(aid: str, index: int):

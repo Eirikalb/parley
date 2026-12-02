@@ -1,6 +1,7 @@
 import { Terminal } from "lucide-react";
 import { memo, useState } from "react";
-import type { SessionEvent } from "../types";
+import type { Attachment, SessionEvent } from "../types";
+import { AttachmentChip } from "./Attach";
 import { Markdown } from "./viewer/Markdown";
 
 const KIND_LABEL: Partial<Record<SessionEvent["kind"], string>> = {
@@ -24,7 +25,14 @@ export const EventRow = memo(function EventRow({ e }: { e: SessionEvent }) {
     return (
       <div className="ev ev-user">
         <div className="ev-who">{e.by && !e.by.startsWith("parley") ? e.by : "You"}</div>
-        <div className="ev-bubble">{e.text}</div>
+        {Array.isArray(e.data?.attachments) && (
+          <div className="att-tray">
+            {(e.data.attachments as Attachment[]).map((a) => (
+              <AttachmentChip key={a.id} a={a} />
+            ))}
+          </div>
+        )}
+        {e.text && <div className="ev-bubble">{e.text}</div>}
       </div>
     );
   return (

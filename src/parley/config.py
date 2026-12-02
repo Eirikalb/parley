@@ -62,6 +62,7 @@ class Settings:
     permission_mode: str = "default"  # default | acceptEdits | bypassPermissions
     claude_projects_dir: Path = field(default_factory=lambda: Path.home() / ".claude" / "projects")
     discover_limit: int = 24
+    media_dir: Path = field(default_factory=lambda: HOME_DIR / "media")
     demo: bool = False
     # A request to a session Parley drives must end in a pull request or a file to review, on screen, by then.
     deliver_nudge_s: int = 4 * 60
@@ -111,6 +112,8 @@ def load_settings() -> Settings:
     if env.get("CLAUDE_PROJECTS_DIR"):
         s.claude_projects_dir = Path(env["CLAUDE_PROJECTS_DIR"]).expanduser()
     s.discover_limit = int(env.get("PARLEY_DISCOVER_LIMIT", s.discover_limit))
+    if env.get("PARLEY_HOME"):
+        s.media_dir = Path(env["PARLEY_HOME"]).expanduser() / "media"
     s.deliver_deadline_s = int(env.get("PARLEY_DELIVER_S", s.deliver_deadline_s))
     s.deliver_nudge_s = int(env.get("PARLEY_DELIVER_NUDGE_S", max(0, s.deliver_deadline_s - 60)))
     s.demo = _bool(env.get("PARLEY_DEMO"))

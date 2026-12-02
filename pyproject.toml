@@ -7,12 +7,16 @@ license = "MIT"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "av>=14",
     "claude-agent-sdk>=0.2.189",
     "fastapi>=0.165.0",
     "httpx>=0.29.0",
     "livekit-agents[google]>=1.9",
     "livekit-api>=1.2.3",
+    "pillow>=11",
+    "pillow-heif>=0.20",
     "pydantic>=2.14.4",
+    "pypdf>=5",
     "python-dotenv>=1.2.4",
     "slack-sdk>=3.48.0",
     "uvicorn[standard]>=0.55.0",

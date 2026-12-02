@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
+import { AttachButtons, AttachmentTray, DropHint, useAttachments } from "./Attach";
 
 export function NewSession({ onClose }: { onClose: () => void }) {
   const sessions = useStore((s) => s.sessions);
@@ -14,6 +15,7 @@ export function NewSession({ onClose }: { onClose: () => void }) {
   }, [sessions]);
   const [cwd, setCwd] = useState(repos[0]?.[0] ?? "");
   const [prompt, setPrompt] = useState("");
+  const att = useAttachments("new");
   const [isolated, setIsolated] = useState(false);
   const [base, setBase] = useState("");
   const [known, setKnown] = useState<{ branches: string[]; default: string } | null>(null);
@@ -42,7 +44,8 @@ export function NewSession({ onClose }: { onClose: () => void }) {
     setErr(null);
     try {
       const by = name || "you";
-      const s = isolated ? (await api.workspace(cwd, base, prompt, by)).session : await api.start(cwd, prompt, by);
+      const s = isolated ? (await api.workspace(cwd, base, prompt, by, att.ids)).session : await api.start(cwd, prompt, by, att.ids);
+      att.clear();
       if (s) focus(s.id);
       onClose();
     } catch (e) {
@@ -54,7 +57,8 @@ export function NewSession({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} {...att.drop}>
+        {att.dragging && <DropHint where="the new session" />}
         <div className="modal-head">
           <span>New Claude Code session</span>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
@@ -101,16 +105,19 @@ export function NewSession({ onClose }: { onClose: () => void }) {
           <span>Task</span>
           <textarea
             rows={4}
+            onPaste={att.onPaste}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="What should it do? Or just say it on the call: “start a session in acme-web to fix the flaky checkout test”."
-            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && cwd && prompt.trim() && !busy && submit()}
+            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && cwd && prompt.trim() && !busy && !att.busy && !att.failed && submit()}
           />
         </label>
+        <AttachmentTray att={att} />
+        <AttachButtons att={att} onError={setErr} />
         {err && <div className="form-error">{err}</div>}
         <div className="modal-foot">
           <span className="hint">Tools that change things ask for approval first. Reads go through.</span>
-          <button className="btn btn-primary" disabled={!cwd || !prompt.trim() || busy} onClick={submit}>
+          <button className="btn btn-primary" disabled={!cwd || !prompt.trim() || busy || att.busy || att.failed} onClick={submit}>
             {busy ? (isolated ? "Creating workspace…" : "Starting…") : "Start session"}
           </button>
         </div>
