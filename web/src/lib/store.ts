@@ -10,6 +10,8 @@ interface State {
   events: Record<string, SessionEvent[]>;
   decisions: Decision[];
   artifact: Artifact | null;
+  /** Everything shown this run, by id, so a session's deliverable can be opened again. */
+  artifacts: Record<string, Artifact>;
   artifactUnseen: boolean;
   recaps: Recap[];
   announcements: (Announcement & { at: number })[];
@@ -44,6 +46,7 @@ export const useStore = create<State>((set) => ({
   events: {},
   decisions: [],
   artifact: null,
+  artifacts: {},
   artifactUnseen: false,
   recaps: [],
   announcements: [],
@@ -61,6 +64,7 @@ export const useStore = create<State>((set) => ({
       decisions,
       recaps,
       artifact: artifacts[artifacts.length - 1] ?? st.artifact,
+      artifacts: Object.fromEntries(artifacts.slice(-40).map((a) => [a.id, a])),
       focusId: st.focusId ?? sessions[0]?.id ?? null,
     })),
   upsertSession: (s) =>
@@ -77,6 +81,7 @@ export const useStore = create<State>((set) => ({
   showArtifact: (a) =>
     set((st) => ({
       artifact: a,
+      artifacts: Object.fromEntries([...Object.entries(st.artifacts).slice(-39), [a.id, a]]),
       tab: st.follow ? "screen" : st.tab,
       focusId: st.follow && a.session_id ? a.session_id : st.focusId,
       artifactUnseen: !st.follow,
