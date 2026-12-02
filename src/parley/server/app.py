@@ -18,6 +18,8 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from .. import __version__
@@ -27,7 +29,6 @@ from ..jev.client import JevClient
 from ..jev.decisions import assess_instruction
 from ..sessions.manager import SessionManager
 from ..sessions.models import Decision
-from ..sessions.thread import brief
 from ..workspaces import create_workspace, list_branches
 from .hub import Hub
 
@@ -35,6 +36,13 @@ log = logging.getLogger("parley.server")
 AGENT_TOKEN = secrets.token_urlsafe(24)  # shared with the agent process via env
 LOCAL = {"127.0.0.1", "::1", "localhost"}
 AGENT_NAME = "parley"  # the worker registers under this name; dispatch is explicit
+
+
+class MemoryBody(BaseModel):
+    kind: Literal["told", "decided"]
+    text: str = Field(min_length=1, max_length=600)
+    key: str = ""
+    by: str = ""
 
 
 class SendBody(BaseModel):
@@ -210,7 +218,7 @@ def create_app() -> FastAPI:
         return {
             "session": s.model_dump(mode="json"),
             "events": [e.model_dump(mode="json") for e in manager.recent_events(s.id, 80)],
-            "brief": brief(s, manager.recent_events(s.id, 300)),
+            "brief": manager.brief(s),
         }
 
     @app.get("/api/sessions/{sid}/context")
@@ -224,6 +232,25 @@ def create_app() -> FastAPI:
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return {"session": s.model_dump(mode="json"), "text": text}
+
+    @app.get("/api/memory")
+    async def memory(request: Request):
+        """What the human already heard and decided, per session, for the voice agent."""
+        require_host(request)
+        m = manager.memory
+        return {"told_keys": m.told_keys(), "lines": {sid: m.line(sid) for sid in m.data}}
+
+    @app.post("/api/sessions/{sid}/memory")
+    async def remember(sid: str, body: MemoryBody, request: Request):
+        require_host(request)
+        s = manager.find(sid)
+        if not s:
+            raise HTTPException(404, "no such session")
+        if body.kind == "told":
+            manager.memory.told(s.id, body.text, body.key)
+        else:
+            manager.memory.decided(s.id, body.text, body.by)
+        return {"ok": True, "session_id": s.id}
 
     @app.post("/api/sessions")
     async def start_session(body: StartBody, request: Request):

@@ -137,7 +137,7 @@ uv run python scripts/chat_with_agent.py "what needs me?"   # talk to the agent 
 
 Before writing code we read 181 bug reports, forum threads and posts from people who use voice agents and run several coding agents at once. [docs/principles.md](docs/principles.md) has what they asked for and the decisions it led to. The short version: they want a call that doesn't hang up, a status that doesn't lie, an agent that is quiet while work runs and speaks when something changes, and a screen to check what they decided by voice.
 
-Parley works in two modes, the desk (many sessions, brief) and deep (one session, a technical discussion): [docs/modes.md](docs/modes.md). When it may break in with background news, and why it used to do so far too often, is in [docs/interruptions.md](docs/interruptions.md). Every call is logged to `~/.parley/calls`; `uv run parley calls` prints the latest one.
+Parley works in two modes, the desk (many sessions, brief) and deep (one session, a technical discussion): [docs/modes.md](docs/modes.md). When it may break in with background news, and why it used to do so far too often, is in [docs/interruptions.md](docs/interruptions.md). Every call is logged to `~/.parley/calls`; `uv run parley calls` prints the latest one. What Parley told you and what you decided is kept per session across calls, so it doesn't repeat itself: [docs/memory.md](docs/memory.md).
 
 ## License
 

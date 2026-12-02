@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -173,12 +174,21 @@ def needing_human(sessions: list[dict]) -> list[dict]:
     return [s for s in sessions if s["status"] in ("waiting", "error", "stalled") or s.get("attention", 0) >= 0.6]
 
 
-def agenda(sessions: list[dict]) -> str:
+def agenda(sessions: list[dict], memory: dict[str, str] | None = None) -> str:
+    """The desk's view of every session. `memory` maps a session id to what the human already heard and decided."""
+    memory = memory or {}
     needs = needing_human(sessions)
     working = [s for s in sessions if s["status"] == "working" and s not in needs]
     rest = [s for s in sessions if s not in needs and s not in working]
+
+    def recall(s: dict) -> str:
+        m = memory.get(s["id"], "")
+        return f" | {m}".replace("\n", " | ") if m else ""
+
     out = [f"Needs the human: {len(needs)}."] + [
-        f"- {_line(s)}" + (f" | asked: {' '.join(s['last_user'].split())[:140]}" if s.get("last_user") else "")
+        f"- {_line(s)}"
+        + (f" | asked: {' '.join(s['last_user'].split())[:140]}" if s.get("last_user") else "")
+        + recall(s)
         for s in needs
     ]
     out += [f"Working: {len(working)}."] + [f"- {_line(s)}" for s in working[:5]]
@@ -222,7 +232,38 @@ class ParleyAgent(Agent):
         sessions = await self.api.get("/api/sessions")
         if not sessions:
             return "No coding sessions found."
-        return agenda(sessions)
+        return agenda(sessions, await self._memory())
+
+    async def _memory(self) -> dict[str, str]:
+        try:
+            return (await self.api.get("/api/memory")).get("lines", {})
+        except Exception:  # noqa: BLE001 - memory is a help, not a requirement
+            return {}
+
+    async def _told(self, items: list[News]) -> None:
+        """Record that the human heard these, so no later turn or call repeats them as new."""
+        for n in items:
+            try:
+                await self.api.post(f"/api/sessions/{n.session_id}/memory", {"kind": "told", "text": n.summary, "key": n.key})
+            except Exception:  # noqa: BLE001
+                pass
+
+    @function_tool()
+    async def remember(self, context: RunContext, session: str, decision: str) -> str:
+        """Record a decision the human made about a session that no other tool records: "leave it till tomorrow",
+        "go with option two", "don't merge until CI is green", "drop it". Call it silently, right after they decide.
+
+        Args:
+            session: The session's id, or a few words of its title, or its repository name.
+            decision: What they decided, in a few plain words.
+        """
+        try:
+            res = await self.api.post(f"/api/sessions/{session}/memory", {"kind": "decided", "text": decision, "by": self.convo.floor_name})
+        except Exception as e:  # noqa: BLE001
+            return f"Could not record it: {e}"
+        self.convo.actions.append(f"Decided about {session}: {decision}")
+        self.desk.drop(res.get("session_id", ""))
+        return "Recorded. Don't mention it."
 
     @function_tool()
     async def session_details(self, context: RunContext, session: str) -> str:
@@ -236,7 +277,15 @@ class ParleyAgent(Agent):
         except Exception:
             return f"No session matches '{session}'. Call list_sessions to see what exists."
         s = data["session"]
-        self.desk.drop(s["id"])  # whatever was queued about it is covered by this
+        if n := self.desk.drop(s["id"]):  # whatever was queued about it is covered by this
+            await self._told([n])
+        now = next((ln[5:] for ln in data.get("brief", "").splitlines() if ln.startswith("Now: ")), "")
+        now = re.sub(r" \(since [^)]*\)$", "", now)  # the record keeps its own time
+        if now:  # you look a session up to talk about it: remember what state they heard
+            try:
+                await self.api.post(f"/api/sessions/{s['id']}/memory", {"kind": "told", "text": f"its state: {now}"})
+            except Exception:  # noqa: BLE001
+                pass
         recent = [f"{e['kind']}: {e['text'][:200]}" for e in data["events"][-6:]]
         return (
             f"{data.get('brief', '')}\n\nDetails:\n{_line(s)}\nBranch: {code(s.get('branch', ''))}\nAsked: {s.get('last_user', '')[:500]}\nLast message: {s.get('last_assistant', '')[-1200:]}\n"
@@ -426,6 +475,7 @@ class ParleyAgent(Agent):
         if not items:
             return "Nothing new is waiting."
         self.desk.mark_told(items, interrupted=False)
+        await self._told(items)
         lines = "\n".join(f"- {'URGENT ' if n.urgent else ''}{n.summary}" for n in items)
         return (
             f"{len(items)} waiting, most important first. Lead with how many, take the most urgent one the usual "
@@ -496,6 +546,7 @@ class ParleyAgent(Agent):
         await self.set_mode("desk")
         items = self.desk.held()
         self.desk.mark_told(items, interrupted=False)
+        await self._told(items)
         try:
             needs = needing_human(await self.api.get("/api/sessions"))
         except Exception:  # noqa: BLE001
@@ -506,7 +557,10 @@ class ParleyAgent(Agent):
             out.append("Came in while you were deep:\n" + "\n".join(
                 f"- {'URGENT ' if n.urgent else ''}{n.summary}" for n in items))
         if waiting := [s for s in needs if s["id"] not in held_ids]:
-            out.append("Still needs them from before:\n" + "\n".join(f"- {_line(s)}" for s in waiting))
+            memory = await self._memory()
+            out.append("Still needs them from before:\n" + "\n".join(
+                f"- {_line(s)}" + (f" | {memory[s['id']]}".replace("\n", " | ") if memory.get(s["id"]) else "")
+                for s in waiting))
         if len(out) == 1:
             out.append("Nothing came in and nothing needs them: say so and stop.")
         else:
@@ -539,6 +593,7 @@ class Announcer:
         self.desk = desk
         self.calls = calls
         self.on_held: Callable[[], Awaitable[None]] | None = None  # publishes the held count to the room
+        self.on_told: Callable[[list[News]], Awaitable[None]] | None = None  # records what the human heard
         self._held = 0
 
     def _log(self, kind: str, **fields) -> None:
@@ -612,6 +667,8 @@ class Announcer:
                 continue
             self.desk.mark_told(fresh)
             self._log("news.said", keys=[n.key for n in fresh], summaries=[n.summary for n in fresh])
+            if self.on_told:
+                await self.on_told(fresh)
             try:
                 await self.api.post("/api/decisions", {"decision": decision.model_dump(mode="json")})
             except RuntimeError:
@@ -761,6 +818,7 @@ async def entrypoint(ctx: JobContext) -> None:
         session, api, jev, convo, settings.server_url.replace("http", "ws") + "/ws", desk, calls
     )
     announcer.on_held = publish_mode
+    announcer.on_told = agent._told
     tasks = [asyncio.create_task(announcer.listen()), asyncio.create_task(announcer.deliver())]
     await publish_mode()
 
@@ -768,15 +826,19 @@ async def entrypoint(ctx: JobContext) -> None:
     if first:
         convo.floor_name = first.name or first.identity
     try:
+        remembered = await api.get("/api/memory")
+        desk.told.update(remembered.get("told_keys", []))  # news given on an earlier call isn't new
         sessions = await api.get("/api/sessions")
-        brief = agenda(sessions) if sessions else "No sessions yet."
+        brief = agenda(sessions, remembered.get("lines", {})) if sessions else "No sessions yet."
     except Exception:  # noqa: BLE001
         brief = "The Parley server isn't answering."
     session.generate_reply(
         instructions=(
             f"Greet {convo.floor_name} in one short sentence. Then start briefing them: say how many sessions "
-            "need them, walk through only the most urgent one in order (what it was doing, what happened, what it needs, "
+            "need them, walk through only the most urgent one in order (what it was asked, what it tried, what it needs, "
             "your recommendation; call session_details for it first), ask one question about it and stop. Take up the next only after they answer. "
+            "Where a line says you already told them about it, say only that it is still waiting and what changed since, "
+            "in a sentence; don't brief it again from scratch. Where it says what they decided, go by it. "
             f"If none need them, say so and ask nothing. Use these exact counts:\n{brief}"
         )
     )
