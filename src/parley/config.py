@@ -63,6 +63,7 @@ class Settings:
     claude_projects_dir: Path = field(default_factory=lambda: Path.home() / ".claude" / "projects")
     discover_limit: int = 24
     demo: bool = False
+    phone: bool = False  # an https address and pairing for phones, like `parley up --phone`
     # A request to a session Parley drives must end in a pull request or a file to review, on screen, by then.
     deliver_nudge_s: int = 4 * 60
     deliver_deadline_s: int = 5 * 60
@@ -114,6 +115,7 @@ def load_settings() -> Settings:
     s.deliver_deadline_s = int(env.get("PARLEY_DELIVER_S", s.deliver_deadline_s))
     s.deliver_nudge_s = int(env.get("PARLEY_DELIVER_NUDGE_S", max(0, s.deliver_deadline_s - 60)))
     s.demo = _bool(env.get("PARLEY_DEMO"))
+    s.phone = _bool(env.get("PARLEY_PHONE"))
     s.slack_bot_token = env.get("SLACK_BOT_TOKEN", "")
     s.viktor_user_id = env.get("VIKTOR_USER_ID", "")
     s.slack_channel = env.get("PARLEY_SLACK_CHANNEL", "")
