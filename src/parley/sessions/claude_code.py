@@ -102,6 +102,10 @@ class TranscriptInfo:
     last_tool: str = ""
     pending_tool: str = ""  # tool_use with no tool_result after it
     last_kind: str = ""  # "assistant" | "user" | "tool_result"
+    # Why the model stopped writing its last message: "tool_use" means a tool call follows (mid-turn),
+    # "end_turn" means it handed back. Empty in transcripts too old to record it.
+    last_stop: str = ""
+    permission_mode: str = ""  # as of the last prompt: default, acceptEdits, auto, bypassPermissions, plan
     last_ts: int | None = None
     cost_usd: float | None = None
     turns: int = 0
@@ -136,10 +140,13 @@ def parse_lines(session_id: str, lines: list[str], info: TranscriptInfo | None =
         if t not in ("user", "assistant") or d.get("isSidechain"):
             continue
         info.cwd = d.get("cwd") or info.cwd
+        info.permission_mode = d.get("permissionMode") or info.permission_mode
         info.branch = d.get("gitBranch") or info.branch
         ts = _iso_ms(d.get("timestamp"))
         if ts:
             info.last_ts = ts
+        if t == "assistant" and isinstance(d.get("message"), dict):
+            info.last_stop = d["message"].get("stop_reason") or ""
         for b in _blocks(d.get("message")):
             bt = b.get("type")
             if t == "assistant" and bt == "text" and b.get("text", "").strip():
@@ -178,16 +185,39 @@ def parse_lines(session_id: str, lines: list[str], info: TranscriptInfo | None =
     return info
 
 
+AUTO_MODE_ASKS_AFTER_S = 300
+
+
+def may_be_asking(info: TranscriptInfo, age: float) -> bool:
+    """Could a tool call that hasn't come back be a permission prompt in the terminal? Otherwise it is just a
+    long command (a test suite, a build), and the session is working."""
+    tool = info.pending_tool.partition(":")[0]
+    mode = info.permission_mode
+    if mode == "bypassPermissions" or tool in READ_ONLY_TOOLS:
+        return False
+    if mode == "acceptEdits" and tool in EDIT_TOOLS:
+        return False
+    if mode == "auto":  # the classifier rarely asks; only a very long wait suggests it did
+        return age > AUTO_MODE_ASKS_AFTER_S
+    return True
+
+
 def status_from(info: TranscriptInfo, mtime_s: float, now_s: float | None = None) -> tuple[Status, str]:
     """Read a status off the transcript. Only facts in the file count; nothing is guessed from prose."""
     age = (now_s or time.time()) - mtime_s
     if info.pending_tool:
-        if age < WORKING_WINDOW_S:
+        if age < WORKING_WINDOW_S or not may_be_asking(info, age):
             return Status.WORKING, info.pending_tool
         return Status.WAITING, f"waiting on {info.pending_tool}"
     if info.last_kind in ("user", "tool_result"):
         if age > STALLED_AFTER_S:
             return Status.STALLED, "a message went in and nothing came back"
+        return Status.WORKING, info.last_tool or "thinking"
+    if info.last_stop == "tool_use":
+        # It said something and a tool call is on its way: thinking, or writing a large edit. Claude Code writes
+        # nothing until that call is complete, which can take a minute. Not the end of the turn.
+        if age > STALLED_AFTER_S:
+            return Status.STALLED, "it stopped partway through its turn"
         return Status.WORKING, info.last_tool or "thinking"
     if age < 5:
         return Status.WORKING, "writing"

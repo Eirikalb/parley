@@ -137,6 +137,8 @@ uv run python scripts/chat_with_agent.py "what needs me?"   # talk to the agent 
 
 Before writing code we read 181 bug reports, forum threads and posts from people who use voice agents and run several coding agents at once. [docs/principles.md](docs/principles.md) has what they asked for and the decisions it led to. The short version: they want a call that doesn't hang up, a status that doesn't lie, an agent that is quiet while work runs and speaks when something changes, and a screen to check what they decided by voice.
 
+When Parley may break in with background news, and why it used to do so far too often, is in [docs/interruptions.md](docs/interruptions.md). Every call is logged to `~/.parley/calls`; `uv run parley calls` prints the latest one.
+
 ## License
 
 MIT

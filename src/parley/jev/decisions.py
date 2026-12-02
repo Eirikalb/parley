@@ -133,6 +133,8 @@ def heuristic_triage(s: Session, events: list[SessionEvent]) -> tuple[str, float
         return "blocked", 0.85, 0.9, 0.0
     if s.status == Status.STALLED:
         return "blocked", 0.7, 0.6, 0.0
+    if s.status == Status.WAITING:  # a tool call that has hung for a minute: most likely a permission prompt
+        return "approval", 0.85, 0.9, 0.0
     if _Q.search(text[-300:]):
         return "question", 0.8, 0.6, 0.0
     evidence = 0.8 if _EVIDENCE.search(text + " ".join(e.text for e in events[-6:])) else 0.2

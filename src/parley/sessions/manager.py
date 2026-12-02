@@ -9,9 +9,12 @@ to the voice agent, which decides when to say it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +32,11 @@ from .models import Artifact, Decision, Delivery, Recap, Session, SessionEvent, 
 log = logging.getLogger("parley.sessions")
 
 SETTLED = {Status.IDLE, Status.DONE, Status.WAITING, Status.ERROR, Status.STALLED}
+# How long a state read off a transcript must hold before Parley calls it news. A session in a terminal is only
+# seen through its transcript file, and a quiet file looks the same whether the turn ended or a long command is
+# still running. Facts from sessions Parley drives (an SDK result, an approval request) are news at once.
+SETTLE_S = {Status.IDLE: 15.0, Status.DONE: 15.0, Status.WAITING: 60.0, Status.ERROR: 0.0, Status.STALLED: 0.0}
+
 ORDER = {
     Status.WAITING: 0,
     Status.ERROR: 1,
@@ -37,6 +45,33 @@ ORDER = {
     Status.DONE: 4,
     Status.IDLE: 5,
 }
+
+
+@dataclass
+class _Settling:
+    status: Status
+    since: float
+    before: Status  # what it was doing before it went quiet
+
+
+def _fp(text: str) -> str:
+    return hashlib.sha1(" ".join(text.split()).encode()).hexdigest()[:8]
+
+
+def news_family(s: Session, category: str) -> str:
+    """What a piece of news is about, so the same thing is only announced once per request.
+
+    A turn's outcome ("finished", or a deliverable) is one piece of news, however it arrives. A question, a blocker
+    or an approval is new news when its text differs.
+    """
+    if category in ("finished", "delivered"):
+        return "outcome"
+    if category == "approval":
+        ap = s.pending_approval
+        return f"approval:{ap.id if ap else _fp(s.status_reason)}"
+    if category == "question":
+        return f"question:{_fp(s.last_assistant[-300:])}"
+    return f"{category}:{_fp(s.status_reason + s.last_assistant[-200:])}"
 
 
 class SessionManager:
@@ -56,6 +91,10 @@ class SessionManager:
         self._tasks: list[asyncio.Task] = []
         self._clocks: dict[str, asyncio.Task] = {}  # session id -> its request's delivery clock
         self._baselined = False
+        self.clock = time.time
+        self._settling: dict[str, _Settling] = {}  # transcript sessions that just went quiet
+        self._requests: dict[str, int] = {}  # session id -> how many requests it has had (numbers the news)
+        self._told: dict[str, set[str]] = {}  # session id -> news families announced for its current request
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -280,6 +319,7 @@ class SessionManager:
         if old := self._clocks.pop(sid, None):
             old.cancel()
         s = self.sessions[sid]
+        self._new_request(sid)
         s.delivered = None
         s.deliver_by = now_ms() + self.settings.deliver_deadline_s * 1000
         await self._publish_session(s)
@@ -352,17 +392,7 @@ class SessionManager:
             else f"Delivered {'pull request' if d.kind == 'pr' else 'a file'}: {d.title}. {d.summary}".strip()
         )
         await self._emit(SessionEvent(session_id=s.id, kind="note", text=text, data={"delivery": d.model_dump()}))
-        await self.hub.publish(
-            "announcement",
-            {
-                "session_id": s.id,
-                "session": s.spoken_label(),
-                "category": "delivered",
-                "urgency": 0.6,
-                "verified": s.verified,
-                "summary": _delivery_news(s, d),
-            },
-        )
+        await self._announce(s, "delivered", 0.6, s.verified, _delivery_news(s, d))
 
     async def add_recap(self, room: str, text: str) -> Recap:
         r = Recap(room=room, text=text)
@@ -394,6 +424,8 @@ class SessionManager:
             return
         if "claude_session_id" in fields:
             self.claude_alias[fields.pop("claude_session_id")] = sid
+        if fields.get("last_user") and fields["last_user"] != s.last_user and sid not in self._clocks:
+            self._new_request(sid)  # a demo or Viktor session got a new request (Parley's own are armed)
         before = s.status
         for k, v in fields.items():
             if hasattr(s, k):
@@ -422,17 +454,50 @@ class SessionManager:
         await self.record_decision(t.decision)
         await self._publish_session(s)
         if t.announce:
-            await self.hub.publish(
-                "announcement",
-                {
-                    "session_id": s.id,
-                    "session": s.spoken_label(),
-                    "category": t.category,
-                    "urgency": round(t.urgency, 2),
-                    "verified": t.verified,
-                    "summary": _announcement(s, t.category, t.verified),
-                },
-            )
+            await self._announce(s, t.category, t.urgency, t.verified, _announcement(s, t.category, t.verified))
+
+    # ------------------------------------------------------------ news
+    def _new_request(self, sid: str) -> None:
+        """The session was asked something new: what it does next is news again."""
+        self._requests[sid] = self._requests.get(sid, 0) + 1
+        self._told.pop(sid, None)
+
+    async def _announce(
+        self, s: Session, category: str, urgency: float, verified: bool | None, summary: str
+    ) -> bool:
+        """Tell the voice agent, once. A turn that ends and also delivers is one piece of news, not two; a session
+        that settles, wakes and settles again on the same request has nothing new to say."""
+        family = news_family(s, category)
+        told = self._told.setdefault(s.id, set())
+        if family in told:
+            log.info("not announcing %s for %s: already told for this request", category, s.id)
+            return False
+        told.add(family)
+        request = self._requests.get(s.id, 0)
+        await self.hub.publish(
+            "announcement",
+            {
+                "key": f"{s.id}:{request}:{family}",
+                "session_id": s.id,
+                "session": s.spoken_label(),
+                "category": category,
+                "urgency": round(urgency, 2),
+                "verified": verified,
+                "summary": summary,
+            },
+        )
+        return True
+
+    async def tick(self) -> None:
+        """Triage the transcript sessions whose quiet has lasted long enough to be real."""
+        now = self.clock()
+        for sid, st in list(self._settling.items()):
+            s = self.sessions.get(sid)
+            if s is None or s.status != st.status:
+                self._settling.pop(sid, None)
+            elif now - st.since >= SETTLE_S.get(st.status, 0.0):
+                self._settling.pop(sid, None)
+                await self._on_transition(s, st.before)
 
     async def _poll_claude(self) -> None:
         while True:
@@ -446,6 +511,7 @@ class SessionManager:
                 )
                 for s, evs in found:
                     await self._ingest(s, evs)
+                await self.tick()
                 self._baselined = True
             except Exception:  # noqa: BLE001 - discovery must keep going
                 log.exception("claude discovery failed")
@@ -476,6 +542,8 @@ class SessionManager:
         if not changed:
             return
         before = cur.status
+        if fresh.last_user != cur.last_user or fresh.turns > cur.turns:
+            self._new_request(cur.id)
         for k in (
             "title",
             "status",
@@ -493,7 +561,14 @@ class SessionManager:
             cur.verified = None
         await self._publish_session(cur)
         if self._baselined and cur.status != before:
-            await self._on_transition(cur, before)
+            if cur.status in SETTLED and cur.source == "claude-code":
+                # Wait for the quiet to hold before triaging it; keep what it was doing before it first went quiet.
+                prior = self._settling.get(cur.id)
+                self._settling[cur.id] = _Settling(cur.status, self.clock(), prior.before if prior else before)
+                await self.tick()
+            else:
+                self._settling.pop(cur.id, None)
+                await self._on_transition(cur, before)
 
 
 def _announcement(s: Session, category: str, verified: bool | None) -> str:
@@ -502,6 +577,9 @@ def _announcement(s: Session, category: str, verified: bool | None) -> str:
     if category == "approval" and s.pending_approval:
         ap = s.pending_approval
         return f"{s.spoken_label()} needs your approval to run {ap.tool} ⟦code: {ap.summary.partition(': ')[2] or ap.summary}⟧."
+    if category == "approval":  # a terminal session's tool call that hasn't come back
+        tool = s.status_reason.removeprefix("waiting on ")
+        return f"{s.spoken_label()} has been stuck on one tool call for over a minute ⟦code: {tool}⟧. It may be waiting for a yes in its terminal, or the command is just slow."
     if category == "question":
         return f"{s.spoken_label()} has a question: {last[-300:]}"
     if category == "blocked":
