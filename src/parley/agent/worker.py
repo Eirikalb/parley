@@ -177,7 +177,10 @@ def agenda(sessions: list[dict]) -> str:
     needs = needing_human(sessions)
     working = [s for s in sessions if s["status"] == "working" and s not in needs]
     rest = [s for s in sessions if s not in needs and s not in working]
-    out = [f"Needs the human: {len(needs)}."] + [f"- {_line(s)}" for s in needs]
+    out = [f"Needs the human: {len(needs)}."] + [
+        f"- {_line(s)}" + (f" | asked: {' '.join(s['last_user'].split())[:140]}" if s.get("last_user") else "")
+        for s in needs
+    ]
     out += [f"Working: {len(working)}."] + [f"- {_line(s)}" for s in working[:5]]
     out += [f"Idle or done: {len(rest)}."] + [f"- {_line(s)}" for s in rest[:4]]
     return "\n".join(out)
@@ -236,7 +239,7 @@ class ParleyAgent(Agent):
         self.desk.drop(s["id"])  # whatever was queued about it is covered by this
         recent = [f"{e['kind']}: {e['text'][:200]}" for e in data["events"][-6:]]
         return (
-            f"{_line(s)}\nBranch: {code(s.get('branch', ''))}\nAsked: {s.get('last_user', '')[:500]}\nLast message: {s.get('last_assistant', '')[-1200:]}\n"
+            f"{data.get('brief', '')}\n\nDetails:\n{_line(s)}\nBranch: {code(s.get('branch', ''))}\nAsked: {s.get('last_user', '')[:500]}\nLast message: {s.get('last_assistant', '')[-1200:]}\n"
             f"Last tool: {speakable_reason(s.get('last_tool', ''))}\nRecent (for you; never read code or paths aloud):\n"
             + "\n".join(recent)
         )
