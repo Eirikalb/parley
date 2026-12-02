@@ -30,16 +30,15 @@ import asyncio
 import random
 from collections import Counter
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 
+from .agent.news import Budget, Moment, NewsDesk
 from .config import Settings
 from .jev import decisions
 from .jev.client import JevClient
 from .jev.decisions import ConversationSnapshot, should_interrupt
 from .sessions import claude_code
-from .sessions.claude_code import TranscriptInfo, status_from
-from .agent.news import Budget, Moment, NewsDesk
 from .sessions import manager as manager_mod
+from .sessions.claude_code import TranscriptInfo, status_from
 from .sessions.manager import SessionManager
 from .sessions.models import Delivery, Session, SessionEvent, Status
 
