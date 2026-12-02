@@ -28,7 +28,7 @@ from ..server.hub import Hub
 from . import claude_code
 from .demo import DEMO_DIFFS, DemoSource, seed_sessions
 from .models import Artifact, Decision, Delivery, Recap, Session, SessionEvent, Status, now_ms
-from .thread import deep_context
+from .thread import brief, deep_context
 
 log = logging.getLogger("parley.sessions")
 
@@ -508,6 +508,7 @@ class SessionManager:
                 "urgency": round(urgency, 2),
                 "verified": verified,
                 "summary": summary,
+                "thread": brief(s, self.recent_events(s.id, 300)),
             },
         )
         return True

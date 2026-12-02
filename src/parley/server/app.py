@@ -27,6 +27,7 @@ from ..jev.client import JevClient
 from ..jev.decisions import assess_instruction
 from ..sessions.manager import SessionManager
 from ..sessions.models import Decision
+from ..sessions.thread import brief
 from ..workspaces import create_workspace, list_branches
 from .hub import Hub
 
@@ -209,6 +210,7 @@ def create_app() -> FastAPI:
         return {
             "session": s.model_dump(mode="json"),
             "events": [e.model_dump(mode="json") for e in manager.recent_events(s.id, 80)],
+            "brief": brief(s, manager.recent_events(s.id, 300)),
         }
 
     @app.get("/api/sessions/{sid}/context")

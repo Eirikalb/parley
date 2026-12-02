@@ -1,15 +1,17 @@
 """A session's thread, read back from its events: what it was asked, what it did, what it said.
 
 Deep mode hands the voice model the whole thread (`deep_context`), so it can reason about the real work rather
-than a status line. Everything that is code, a path or a command is wrapped in ⟦code: …⟧, which the persona
+than a status line. At the desk, every decision comes with a short `brief` of the same thread: what it was
+asked, what it tried, what it needs now and what is at stake. Everything that is code, a path or a command is wrapped in ⟦code: …⟧, which the persona
 describes in words and never reads aloud.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 
-from .models import Session, SessionEvent
+from .models import Session, SessionEvent, now_ms
 
 DEEP_LIMIT = 12_000  # characters handed to the voice model when it goes deep
 _EDIT = ("Edit", "MultiEdit", "Write", "NotebookEdit")
@@ -122,3 +124,80 @@ def deep_context(s: Session, events: list[SessionEvent], diff: str = "") -> str:
         d = diff if len(diff) <= room else diff[:room] + "\n… (more on request: dig with what=diff)"
         text += f"\n\nIts uncommitted changes (for your understanding; describe, never read out):\n{code(d)}"
     return text[: DEEP_LIMIT + 400]
+
+
+# ------------------------------------------------------------------ the desk's briefing
+_OPTION = re.compile(r"^\s*(?:\d+[.)]|[-*•]|\(?[a-cA-C][.)]|option\s+\w+:?)\s+(.{3,})$", re.I)
+_RISKY = re.compile(
+    r"\b(rm -rf|delete|drop table|force[- ]push|push --force|reset --hard|deploy|prod(uction)?|wipe|truncate|migrat\w*)\b",
+    re.I,
+)
+
+
+def options(text: str, n: int = 3) -> list[str]:
+    """The choices an agent laid out at the end of its message, if it listed them."""
+    found = [m.group(1).strip() for line in (text or "").splitlines()[-25:] if (m := _OPTION.match(line))]
+    return [_one_line(o, 110) for o in found[:n]]
+
+
+def _ago(ts_ms: int | None) -> str:
+    if not ts_ms:
+        return ""
+    m = max(0, round((now_ms() - ts_ms) / 60000))
+    return "just now" if m < 1 else f"{m} min ago" if m < 90 else f"{round(m / 60)} h ago"
+
+
+def brief(s: Session, events: list[SessionEvent]) -> str:
+    """The least the human needs to decide on a session right away: what it was asked, what it tried, what it
+    needs now, and what is at stake. A few short lines for the voice model, not to be read out as is."""
+    asked = requests(s, events, n=10)
+    lines = [f"Thread: {s.spoken_label()}"]
+    if asked:
+        who, latest = asked[-1]
+        when = next((e.ts for e in reversed(events) if e.kind == "user"), None)
+        by = f"by {who}, " if who and who != "parley" else ""
+        lines.append(f"Asked ({by}{_ago(when) or 'earlier'}): {_one_line(latest, 220)}")
+        if len(asked) > 1 and asked[0][1] != latest:
+            lines.append(f"Original goal: {_one_line(asked[0][1], 140)}")
+    if did := actions(since_last_request(events)):
+        lines.append("Tried: " + "; ".join(did[:3]))
+    now, stake = _now_and_stake(s)
+    waited = _ago(s.last_activity)
+    lines.append(f"Now: {now}" + (f" (since {waited})" if waited and s.status.value != "working" else ""))
+    if stake:
+        lines.append(f"At stake: {stake}")
+    return "\n".join(lines)
+
+
+def _now_and_stake(s: Session) -> tuple[str, str]:
+    last = s.last_assistant.strip()
+    tail = _one_line(last[-400:], 300)
+    if s.pending_approval:
+        cmd = s.pending_approval.summary.partition(": ")[2] or s.pending_approval.summary
+        risk = "it deletes, rewrites or deploys something; " if _RISKY.search(cmd) else ""
+        return (
+            f"waiting for approval to run {code(cmd)}",
+            f"{risk}it is paused until you answer.",
+        )
+    if s.status.value == "waiting":
+        return f"stuck on {code(s.status_reason.removeprefix('waiting on '))}, maybe a prompt in its terminal", (
+            "it may be paused until someone answers in its terminal."
+        )
+    if s.status.value in ("error", "stalled"):
+        return f"blocked: {_one_line(s.status_reason or tail, 200)}", "it can't go on by itself."
+    if s.delivered:
+        what = {"pr": "a pull request", "file": "a file", "changes": "its changes", "message": "its last reply"}
+        return (
+            f"delivered {what.get(s.delivered.kind, 'something')}: {s.delivered.title}",
+            "merge, change or drop it." if s.delivered.kind == "pr" else "review it.",
+        )
+    opts = options(last)
+    if last.rstrip().endswith("?") or opts:
+        stake = ("it offered: " + " / ".join(opts) + ".") if opts else "it waits for your answer."
+        return f"asks: {_one_line(last[-300:], 300)}", stake
+    if s.status.value in ("idle", "done"):
+        proof = {True: "verified by the transcript", False: "no evidence it checked", None: ""}[s.verified]
+        return f"says it's done: {tail}" + (f" ({proof})" if proof else ""), (
+            "whether to trust it as is." if s.verified is False else ""
+        )
+    return f"{s.status.value}: {_one_line(s.status_reason, 160)}", ""

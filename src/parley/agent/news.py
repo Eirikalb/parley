@@ -48,6 +48,7 @@ class News:
     summary: str
     at: float
     verified: bool | None = None
+    thread: str = ""  # what it was asked, what it tried, what it needs, what is at stake
 
     @property
     def urgent(self) -> bool:
@@ -65,6 +66,7 @@ class News:
             summary=a["summary"],
             at=at,
             verified=a.get("verified"),
+            thread=a.get("thread", ""),
         )
 
 
@@ -153,6 +155,13 @@ class NewsDesk:
         return sorted(self.queue.values(), key=lambda n: (not n.urgent, n.at))
 
 
+BRIEF_ORDER = (
+    "In three or four short sentences, in this order: which session and what it was asked, what it tried, what it "
+    "needs now and what is at stake, then your recommendation and how sure you are. Use the thread below; leave out "
+    "what it doesn't say, and never read code aloud."
+)
+
+
 def news_instructions(items: list[News], focus_title: str = "") -> str:
     """What the voice model is asked to say when it breaks in."""
     if focus_title:
@@ -162,25 +171,28 @@ def news_instructions(items: list[News], focus_title: str = "") -> str:
             f"two, saying what it changes for what you were just talking about, then carry on.\n{lines}"
         )
     if len(items) > 1 and items[0].urgent:
-        rest = "\n".join(f"- {n.summary}" for n in items[1:])
+        rest = "\n\n".join(f"- {n.summary}\n{n.thread}".rstrip() for n in items[1:])
         return (
-            f"Break in: {len(items)} background sessions need the human. Say how many, then brief only the first the "
-            "usual way (which session, what it was doing, what it needs, your recommendation) and ask one question "
-            "about it. Brief the others one at a time, only after they have answered or set the first aside. "
-            f"Don't call it an update.\nFirst: {items[0].summary}\nThe others:\n{rest}"
+            f"Break in: {len(items)} background sessions need the human. Say how many, then brief only the first: "
+            f"{BRIEF_ORDER} Ask one question about it. Brief the others the same way, one at a time, only after they "
+            "have answered or set the first aside. Don't call it an update.\n"
+            f"First: {items[0].summary}\n{items[0].thread}\n\nThe others:\n{rest}"
+        )
+    if len(items) == 1 and items[0].urgent:
+        n = items[0]
+        return (
+            f"Break in with news from a background session that needs the human. {BRIEF_ORDER} Then one question "
+            "about it, and stop. Don't call it an update, and if they haven't answered your last question, give the "
+            "news without asking anything new.\n"
+            f"What happened: {n.summary}\n{n.thread}"
         )
     if len(items) == 1:
         n = items[0]
-        ask = (
-            "End with one question about it."
-            if n.urgent
-            else "Don't ask anything unless a decision is obviously needed."
-        )
         return (
-            "Break in briefly with news from a background session. Say it in one or two short sentences, with your "
-            f"recommendation if one is obvious, then stop. {ask} Don't call it an update, and don't ask a new question "
-            "if they haven't answered your last one. "
-            f"What happened: {n.summary}"
+            "Break in briefly with news from a background session. Say it in one or two short sentences: which "
+            "session, what it was asked in a few words, and what it handed back. No question unless a decision is "
+            "obviously needed, then stop. Don't call it an update.\n"
+            f"What happened: {n.summary}\n{n.thread}"
         )
     lines = "\n".join(f"- {n.summary}" for n in items)
     return (
