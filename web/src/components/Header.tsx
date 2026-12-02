@@ -1,6 +1,6 @@
 import { Check, Link2, ShieldAlert, Smartphone, Users } from "lucide-react";
 import { useState } from "react";
-import { useCall } from "../lib/call";
+import { reloadForUpdate, useCall } from "../lib/call";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../lib/store";
 import { PhonePair } from "./PhonePair";
@@ -56,7 +56,7 @@ export function Header() {
         </button>
       )}
       {updated && (
-        <button className="chip chip-jev" onClick={() => location.reload()} title="A newer version of Parley is live">
+        <button className="chip chip-jev" onClick={reloadForUpdate} title="A newer version of Parley is live">
           Updated · reload
         </button>
       )}

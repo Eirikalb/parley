@@ -143,3 +143,10 @@ def test_the_app_manifest_is_static_and_carries_no_secrets():
     assert {i["sizes"] for i in m["icons"]} >= {"192x192", "512x512"}
     for icon in m["icons"]:
         assert (REPO_ROOT / "web" / "public" / icon["src"].lstrip("/")).is_file()
+
+
+def test_the_livekit_check_says_plainly_when_livekit_is_down(app, monkeypatch):
+    app.state.manager.settings.livekit_url = "ws://127.0.0.1:9"  # nothing listens there
+    with local(app) as c:
+        r = c.get("/rtc/validate")
+        assert r.status_code == 503 and "LiveKit" in r.text

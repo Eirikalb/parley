@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useCall } from "../../lib/call";
+import { reloadForUpdate, useCall } from "../../lib/call";
 import { useStore } from "../../lib/store";
 import { Logo } from "../Header";
 import { Lightbox } from "../viewer/Lightbox";
@@ -41,10 +41,12 @@ export function PhoneApp() {
 /** A fix went live while this page was open: offer the new version. */
 export function UpdateBar() {
   const updated = useStore((s) => s.updated);
+  const onCall = useCall().state === "connected";
   if (!updated) return null;
   return (
-    <button className="phone-update" onClick={() => location.reload()}>
+    <button className="phone-update" onClick={reloadForUpdate}>
       Parley was updated. <b>Reload</b>
+      {onCall && <span className="dim"> · then start the call again</span>}
     </button>
   );
 }

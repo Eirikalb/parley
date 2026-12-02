@@ -58,6 +58,13 @@ interface Call {
 
 const CallCtx = createContext<Call | null>(null);
 
+/** Reload into a new version of Parley, on purpose: no "Leave site?" prompt for that. */
+export function reloadForUpdate() {
+  reloading = true;
+  location.reload();
+}
+let reloading = false;
+
 export const useCall = () => {
   const c = useContext(CallCtx);
   if (!c) throw new Error("useCall outside CallProvider");
@@ -70,6 +77,22 @@ const agentOf = (room: Room): RemoteParticipant | undefined =>
 const MIC_OPTIONS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 const touch = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 /** Drops we rejoin after. Hanging up, being removed, or joining twice as the same person are final. */
+/**
+ * LiveKit's connect() can hang for good after LiveKit itself went away mid-attempt (a restart after
+ * a merge, say): it logs "disconnected" but never settles. Give each attempt a deadline instead.
+ */
+const CONNECT_DEADLINE_MS = 20000;
+async function connectWithin(room: Room, url: string, token: string) {
+  let timer: number | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error("LiveKit didn't answer in time.")), CONNECT_DEADLINE_MS);
+  });
+  try {
+    await Promise.race([room.connect(url, token), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const FINAL = new Set<DisconnectReason | undefined>([DisconnectReason.CLIENT_INITIATED, DisconnectReason.DUPLICATE_IDENTITY, DisconnectReason.PARTICIPANT_REMOVED]);
 
 /** What went wrong with the mic, and what the person can do about it. */
@@ -116,6 +139,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   // You meant to be on the call: set by Start call, cleared only by hanging up.
   const wantCall = useRef(false);
   const retry = useRef<{ timer: number | undefined; attempt: number }>({ timer: undefined, attempt: 0 });
+  // Set while we drop a failed attempt ourselves: that "disconnect" isn't you hanging up.
+  const abandoning = useRef(false);
 
   const rpc = useCallback(
     async (method: string, payload = "{}") => {
@@ -189,7 +214,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       try {
         const t = await api.token(name || "you", roomName);
         if (!wantCall.current) return; // hung up while the token was on its way
-        await room.connect(config.livekit_url, t.token);
+        await connectWithin(room, config.livekit_url, t.token);
         setIdentity(t.identity);
         retry.current.attempt = 0;
         if (rejoin) setLink("back");
@@ -199,6 +224,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
         // After joining, so an unanswered permission prompt can't hold up the call.
         void setMic(micWas && !pttRef.current);
       } catch (e) {
+        if (room.state !== ConnectionState.Disconnected) {
+          abandoning.current = true; // drop the half-open attempt, so the next one starts clean
+          await room.disconnect().catch(() => {});
+          window.setTimeout(() => (abandoning.current = false)); // after its Disconnected event
+        }
         if (rejoin && wantCall.current) return scheduleRejoin.current();
         wantCall.current = false;
         setError(e instanceof Error ? e.message : String(e));
@@ -307,6 +337,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (p.isAgent && room.remoteParticipants.size <= 1) void takeFloor();
     };
     const onDisc = (reason?: DisconnectReason) => {
+      if (abandoning.current) return;
       setMicOn(false);
       setMicError(null);
       setMicPaused(false);
@@ -378,6 +409,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (state !== "connected" && link !== "rejoining") return;
     const ask = (e: BeforeUnloadEvent) => {
+      if (reloading) return;
       e.preventDefault();
       e.returnValue = ""; // older Chrome needs this to show the prompt
     };

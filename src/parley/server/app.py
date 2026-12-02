@@ -467,8 +467,11 @@ def create_app() -> FastAPI:
         if not s.livekit_is_local:
             raise HTTPException(404)
         base = s.livekit_url.replace("ws://", "http://").replace("wss://", "https://").rstrip("/")
-        async with httpx.AsyncClient(timeout=10) as http:
-            r = await http.get(base + request.url.path, params=request.query_params)
+        try:
+            async with httpx.AsyncClient(timeout=10) as http:
+                r = await http.get(base + request.url.path, params=request.query_params)
+        except httpx.HTTPError:
+            return Response("LiveKit isn't running on the host.", status_code=503, media_type="text/plain")
         return Response(r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
 
     for prefix in ("/rtc", "/rtc/v1"):
