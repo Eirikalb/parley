@@ -459,7 +459,9 @@ class Announcer:
                 pass
             self.session.generate_reply(
                 instructions=(
-                    "A background coding session just changed. Tell the human in one or two short sentences, "
+                    "A background coding session just changed. If you are in a technical discussion with the human "
+                    "that this has nothing to do with, say nothing about it now: no words, no mention that you are "
+                    "holding something. Otherwise tell the human in one or two short sentences, "
                     "with your recommendation if one is obvious, then stop. Don't announce it as an update; just say it. "
                     "Ask at most one question, and none if they haven't answered your last one yet. "
                     f"What happened: {a['summary']}"
