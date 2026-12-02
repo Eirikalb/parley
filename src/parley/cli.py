@@ -110,17 +110,13 @@ def cmd_up(args: argparse.Namespace) -> int:
     if not build_web(force=args.rebuild):
         return 1
 
-    tunnel_pid = 0
     # From the flag, or PARLEY_PHONE=1 in ~/.parley/.env: a running `--follow` copy picks that up when it restarts.
     phone = args.phone or s.phone
-    if phone and not os.environ.get("PARLEY_PUBLIC_URL"):
-        found = tunnel.adopt()
-        try:
-            tunnel_pid, url = found or tunnel.start(s.port, HOME_DIR / "tunnel.log")
-        except tunnel.TunnelError as e:
-            say(f"  {e}", "r")
-            return 1
-        os.environ["PARLEY_PUBLIC_URL"] = url
+    try:
+        tunnel_pid = phone_address(phone, s.port)
+    except tunnel.TunnelError as e:
+        say(f"  {e}", "r")
+        return 1
 
     lk_env = {
         "LIVEKIT_URL": s.livekit_url,
@@ -222,6 +218,23 @@ def cmd_up(args: argparse.Namespace) -> int:
         if tunnel_pid:
             tunnel.stop(tunnel_pid)
     return 0
+
+
+def phone_address(phone: bool, port: int) -> int:
+    """Make sure the phone has an https address. Returns the tunnel's pid, which we stop on exit; 0 if none.
+
+    After a `--follow` restart the tunnel from before is still running (an exec keeps children), and
+    its address is already in PARLEY_PUBLIC_URL: adopt it, so it is still ours to stop at the end.
+    """
+    found = tunnel.adopt()
+    if found:
+        os.environ["PARLEY_PUBLIC_URL"] = found[1]
+        return found[0]
+    if not phone or os.environ.get("PARLEY_PUBLIC_URL"):
+        return 0  # no phone mode, or an https address of your own (Tailscale, a named tunnel)
+    pid, url = tunnel.start(port, HOME_DIR / "tunnel.log")
+    os.environ["PARLEY_PUBLIC_URL"] = url
+    return pid
 
 
 def show_pairing(port: int) -> bool:
