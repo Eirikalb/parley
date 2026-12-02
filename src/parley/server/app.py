@@ -2,8 +2,12 @@
 
 Everything that can change code on this machine (starting a session, steering
 one, approving a tool call) is host-only by default: it must come from this
-machine, not from a collaborator on the share link. Collaborators can listen,
-talk to the voice agent and watch; the agent itself runs on the host.
+machine, or from a device the host paired (their phone), not from a
+collaborator on the share link. Collaborators can listen, talk to the voice
+agent and watch; the agent itself runs on the host.
+
+Requests relayed by a tunnel or reverse proxy (how a phone reaches Parley over
+https) get nothing at all until their device is paired. See `remote.py`.
 """
 
 from __future__ import annotations
@@ -11,28 +15,30 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import secrets
 from datetime import timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.requests import HTTPConnection
 
 from .. import __version__
 from ..artifacts import asset_file
-from ..config import REPO_ROOT, load_settings, save_user_keys
+from ..config import HOME_DIR, REPO_ROOT, load_settings, save_user_keys
 from ..jev.client import JevClient
 from ..jev.decisions import assess_instruction
 from ..sessions.manager import SessionManager
 from ..sessions.models import Decision
 from ..workspaces import create_workspace, list_branches
+from . import remote
 from .hub import Hub
 
 log = logging.getLogger("parley.server")
 AGENT_TOKEN = secrets.token_urlsafe(24)  # shared with the agent process via env
-LOCAL = {"127.0.0.1", "::1", "localhost"}
 AGENT_NAME = "parley"  # the worker registers under this name; dispatch is explicit
 
 
@@ -99,18 +105,39 @@ def create_app() -> FastAPI:
         await jev.close()
 
     app = FastAPI(title="Parley", version=__version__, lifespan=lifespan)
+    devices = remote.Devices(Path(os.environ.get("PARLEY_HOME") or HOME_DIR) / "devices.json")
     app.state.manager = manager
     app.state.settings = settings
+    app.state.devices = devices
 
-    def is_host(request: Request) -> bool:
-        if request.headers.get("x-parley-agent") == AGENT_TOKEN:
+    def is_host(conn: HTTPConnection) -> bool:
+        if conn.headers.get("x-parley-agent") == AGENT_TOKEN:
             return True
-        client = request.client.host if request.client else ""
-        return client in LOCAL and "x-forwarded-for" not in request.headers
+        return remote.direct_local(conn) or devices.paired(conn)
+
+    def allowed(conn: HTTPConnection) -> bool:
+        """Relayed requests (a tunnel) need a paired device; a guest on the LAN share link doesn't."""
+        return is_host(conn) or not remote.relayed(conn)
 
     def require_host(request: Request) -> None:
         if not is_host(request):
             raise HTTPException(403, "Only the host can do that. Ask them on the call.")
+
+    @app.middleware("http")
+    async def gate(request: Request, call_next):
+        path = request.url.path
+        guarded = path.startswith("/api/") and not path.startswith("/api/pair/") or path.startswith("/rtc")
+        if guarded and not allowed(request):
+            return JSONResponse(
+                {
+                    "detail": "This device isn't paired. Open the pairing link from the host's screen.",
+                    "pair": True,
+                },
+                status_code=401,
+            )
+        if guarded and request.method not in ("GET", "HEAD") and not _same_origin(request):
+            return JSONResponse({"detail": "Cross-site request refused."}, status_code=403)
+        return await call_next(request)
 
     # ------------------------------------------------------------ config
     @app.get("/api/config")
@@ -118,7 +145,7 @@ def create_app() -> FastAPI:
         s = manager.settings
         return {
             "version": __version__,
-            "livekit_url": _public_livekit_url(s.livekit_url, request),
+            "livekit_url": remote.public_livekit_url(s.livekit_url, s.livekit_is_local, request),
             "has_voice": s.has_voice,
             "has_jev": s.has_jev,
             "has_viktor": s.has_viktor,
@@ -127,7 +154,55 @@ def create_app() -> FastAPI:
             "permission_mode": s.permission_mode,
             "voice_model": s.voice_model,
             "is_host": is_host(request),
+            "public_url": os.environ.get("PARLEY_PUBLIC_URL", ""),
+            "can_pair": remote.direct_local(request),
         }
+
+    # ------------------------------------------------------------ pairing a phone
+    @app.post("/api/pair")
+    async def new_pairing(request: Request):
+        """A one-time link that makes the device that opens it a host. Only from this machine."""
+        if not remote.direct_local(request):
+            raise HTTPException(403, "Pair new devices from the host machine.")
+        base = os.environ.get("PARLEY_PUBLIC_URL", "").rstrip("/")
+        code = devices.new_code()
+        url = f"{base}/api/pair/{code}" if base else ""
+        return {
+            "url": url,
+            "code": code,
+            "expires_in": remote.PAIR_TTL_S,
+            "qr_svg": _qr_svg(url) if url else "",
+        }
+
+    @app.get("/api/pair/{code}")
+    async def redeem_pairing(code: str, request: Request):
+        token = devices.redeem(code, request.headers.get("user-agent", ""))
+        if not token:
+            return JSONResponse(
+                {"detail": "That pairing link was used already or has expired. Make a new one on the host."},
+                status_code=410,
+            )
+        res = RedirectResponse("/", status_code=303)
+        res.set_cookie(
+            remote.COOKIE,
+            token,
+            max_age=60 * 60 * 24 * 365,
+            httponly=True,
+            samesite="lax",
+            secure=remote.is_https(request),
+        )
+        return res
+
+    @app.get("/api/devices")
+    async def list_devices(request: Request):
+        require_host(request)
+        return devices.list()
+
+    @app.post("/api/devices/forget")
+    async def forget_devices(request: Request):
+        if not remote.direct_local(request):
+            raise HTTPException(403, "Unpair devices from the host machine.")
+        return {"forgotten": devices.forget_all()}
 
     @app.post("/api/config/keys")
     async def set_keys(body: dict, request: Request):
@@ -330,6 +405,9 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------ live events
     @app.websocket("/ws")
     async def ws(socket: WebSocket):
+        if not allowed(socket):
+            await socket.close(code=1008)
+            return
         await socket.accept()
         q = hub.subscribe()
         try:
@@ -343,6 +421,30 @@ def create_app() -> FastAPI:
             hub.unsubscribe(q)
             with contextlib.suppress(Exception):
                 sender.cancel()
+
+    # ------------------------------------------------------------ LiveKit, relayed
+    # A phone can't reach LiveKit on this machine's loopback, so its signalling
+    # comes through here, on the same https origin as the app. Audio goes direct.
+    async def rtc(socket: WebSocket):
+        if not allowed(socket) or not manager.settings.livekit_is_local:
+            await socket.close(code=1008)
+            return
+        await remote.relay_rtc(socket, manager.settings.livekit_url)
+
+    async def rtc_validate(request: Request):
+        import httpx
+
+        s = manager.settings
+        if not s.livekit_is_local:
+            raise HTTPException(404)
+        base = s.livekit_url.replace("ws://", "http://").replace("wss://", "https://").rstrip("/")
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.get(base + request.url.path, params=request.query_params)
+        return Response(r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
+
+    for prefix in ("/rtc", "/rtc/v1"):
+        app.add_api_websocket_route(prefix, rtc)
+        app.add_api_route(prefix + "/validate", rtc_validate, methods=["GET"])
 
     # ------------------------------------------------------------ web app
     dist = REPO_ROOT / "web" / "dist"
@@ -378,10 +480,16 @@ def _slug(name: str) -> str:
     return "".join(c if c.isalnum() else "-" for c in name.lower()).strip("-")[:24] or "guest"
 
 
-def _public_livekit_url(url: str, request: Request) -> str:
-    """A collaborator on the LAN can't reach 127.0.0.1; hand them the host's address instead."""
-    host = request.url.hostname or "127.0.0.1"
-    if host not in LOCAL:
-        for local in ("127.0.0.1", "localhost"):
-            url = url.replace(local, host)
-    return url
+def _same_origin(request: Request) -> bool:
+    """Browsers send Origin on cross-site POSTs; refuse those even if a cookie came along."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    return origin.split("://", 1)[-1] == host
+
+
+def _qr_svg(text: str) -> str:
+    import segno
+
+    return segno.make(text, error="m").svg_inline(scale=6, border=2, dark="#000", light="#fff")

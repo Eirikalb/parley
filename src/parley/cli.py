@@ -9,6 +9,7 @@ into the onboarding screen after startup.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -16,10 +17,11 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 import webbrowser
 
-from . import __version__
-from .config import REPO_ROOT, USER_ENV, load_settings
+from . import __version__, tunnel
+from .config import HOME_DIR, REPO_ROOT, USER_ENV, load_settings
 
 WEB = REPO_ROOT / "web"
 C = {"dim": "\033[2m", "b": "\033[1m", "g": "\033[32m", "y": "\033[33m", "r": "\033[31m", "x": "\033[0m"}
@@ -84,7 +86,18 @@ class Supervisor:
                 p.kill()
 
 
+def _stop_on(*sigs: signal.Signals) -> None:
+    """Closing the terminal (SIGHUP) or a plain kill (SIGTERM) shuts down as cleanly as Ctrl-C."""
+
+    def handler(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    for sig in sigs:
+        signal.signal(sig, handler)
+
+
 def cmd_up(args: argparse.Namespace) -> int:
+    _stop_on(signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     if args.demo:
         os.environ["PARLEY_DEMO"] = "1"
     if args.share:
@@ -96,6 +109,16 @@ def cmd_up(args: argparse.Namespace) -> int:
     say(f"\n  parley {__version__}", "b")
     if not build_web(force=args.rebuild):
         return 1
+
+    tunnel_pid = 0
+    if args.phone and not os.environ.get("PARLEY_PUBLIC_URL"):
+        found = tunnel.adopt()
+        try:
+            tunnel_pid, url = found or tunnel.start(s.port, HOME_DIR / "tunnel.log")
+        except tunnel.TunnelError as e:
+            say(f"  {e}", "r")
+            return 1
+        os.environ["PARLEY_PUBLIC_URL"] = url
 
     lk_env = {
         "LIVEKIT_URL": s.livekit_url,
@@ -110,10 +133,9 @@ def cmd_up(args: argparse.Namespace) -> int:
                 "r",
             )
             return 1
-        lk_cmd = [lk, "--dev", "--bind", "0.0.0.0" if args.share else "127.0.0.1"]
-        if args.share:
-            lk_cmd += ["--node-ip", lan_ip()]
-        sup.start("livekit", lk_cmd, quiet=not args.verbose)
+        # Signalling stays on loopback: browsers elsewhere reach it through the Parley server's /rtc
+        # relay. Media (UDP 7882, TCP 7881) listens on every interface, so audio still goes direct.
+        sup.start("livekit", [lk, "--dev", "--bind", "127.0.0.1"], quiet=not args.verbose)
         for _ in range(50):
             if port_open("127.0.0.1", 7880):
                 break
@@ -134,6 +156,8 @@ def cmd_up(args: argparse.Namespace) -> int:
             str(s.port),
             "--log-level",
             "warning",
+            # Keep the real peer address: a tunnel's requests must look relayed, never local (see remote.py).
+            "--no-proxy-headers",
         ],
         env=lk_env,
     )
@@ -144,6 +168,8 @@ def cmd_up(args: argparse.Namespace) -> int:
     say(f"  ✓ Parley server  {s.server_url}", "g")
     if args.share:
         say(f"  ↗ Share link      http://{lan_ip()}:{s.port}  (same network)", "y")
+    if args.phone:
+        show_pairing(s.port)
 
     def start_agent() -> None:
         fresh = load_settings()
@@ -191,7 +217,46 @@ def cmd_up(args: argparse.Namespace) -> int:
         say("\n  Stopping…", "dim")
     finally:
         sup.stop_all()
+        if tunnel_pid:
+            tunnel.stop(tunnel_pid)
     return 0
+
+
+def show_pairing(port: int) -> bool:
+    """Print a one-time link (and its QR code) that makes the phone that opens it a host."""
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/pair", data=b"{}", method="POST")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            pair = json.load(r)
+    except OSError as e:
+        say(f"  Couldn't make a pairing link: {e}. Is parley up running?", "r")
+        return False
+    if not pair.get("url"):
+        say("  No public address. Start with `parley up --phone`, or set PARLEY_PUBLIC_URL.", "y")
+        return False
+    import segno
+
+    say(f"  ↗ Phone           {os.environ.get('PARLEY_PUBLIC_URL') or pair['url'].split('/api/')[0]}", "y")
+    say("    Scan to pair your phone as the host (one use, 10 minutes):", "dim")
+    segno.make(pair["url"], error="m").terminal(compact=True, border=2)
+    say(f"    {pair['url']}", "dim")
+    say("    New code: `parley phone` · unpair every device: `parley phone --forget`", "dim")
+    return True
+
+
+def cmd_phone(args: argparse.Namespace) -> int:
+    port = load_settings().port
+    if args.forget:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/devices/forget", data=b"{}", method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                say(f"  Unpaired {json.load(r)['forgotten']} device(s).", "g")
+        except OSError as e:
+            say(f"  Couldn't reach Parley: {e}", "r")
+            return 1
+        return 0
+    return 0 if show_pairing(port) else 1
 
 
 FOLLOW_EVERY_S = 20
@@ -227,6 +292,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
             "brew install livekit, or use LiveKit Cloud",
         ),
         ("Node / npm", bool(shutil.which("npm")), "Node 20+ to build the web app"),
+        ("cloudflared (phone)", bool(shutil.which("cloudflared")), "optional, for `parley up --phone`: brew install cloudflared"),
         ("Viktor via Slack", s.has_viktor, "optional: SLACK_BOT_TOKEN, VIKTOR_USER_ID, PARLEY_SLACK_CHANNEL"),
     ]
     for name, ok, hint in rows:
@@ -244,6 +310,12 @@ def main(argv: list[str] | None = None) -> int:
         "--demo", action="store_true", help="use three scripted sessions instead of your real ones"
     )
     up.add_argument("--share", action="store_true", help="let others on your network join the call")
+    up.add_argument(
+        "--phone",
+        action="store_true",
+        default=os.environ.get("PARLEY_PHONE", "") not in ("", "0"),
+        help="an https address for your phone (Cloudflare quick tunnel) and a QR code to pair it",
+    )
     up.add_argument("--no-browser", action="store_true")
     up.add_argument("--rebuild", action="store_true", help="rebuild the web app")
     up.add_argument("--verbose", action="store_true")
@@ -254,6 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         help="merge this branch (e.g. origin/main) whenever it moves, then rebuild and restart in place",
     )
     sub.add_parser("doctor", help="check your setup")
+    phone = sub.add_parser("phone", help="pair a phone with the running Parley (prints a QR code)")
+    phone.add_argument("--forget", action="store_true", help="unpair every paired device")
     sub.add_parser("agent", help="run only the voice agent worker")
     args = p.parse_args(argv)
     if args.cmd == "agent":
@@ -264,6 +338,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "doctor":
         return cmd_doctor(args)
+    if args.cmd == "phone":
+        return cmd_phone(args)
     if args.cmd in (None, "up"):
         if args.cmd is None:
             args = p.parse_args(["up", *(argv or sys.argv[1:])])
