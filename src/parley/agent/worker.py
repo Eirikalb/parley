@@ -123,6 +123,13 @@ def _line(s: dict) -> str:
         bits.append(
             f"NEEDS APPROVAL to run {ap['tool']} {code(ap['summary'].partition(': ')[2] or ap['summary'])}"
         )
+    if d := s.get("delivered"):
+        what = {"pr": "a pull request", "file": "a file", "changes": "its changes", "message": "its last reply"}
+        who = "Parley showed" if d.get("by_parley") else "delivered"
+        bits.append(f"{who} {what.get(d.get('kind'), 'something')}: {d.get('title', '')}")
+    elif s.get("deliver_by"):
+        left = round((s["deliver_by"] - time.time() * 1000) / 60000)
+        bits.append(f"deliverable due in {left} min" if left > 0 else "deliverable overdue")
     bits.append(f"id {s['id']}")
     return " | ".join(bits)
 
@@ -183,8 +190,8 @@ def repo_cwd(sessions: list[dict], name: str) -> str | None:
 
 
 class ParleyAgent(Agent):
-    def __init__(self, api: ParleyAPI, convo: Convo, stance: str):
-        super().__init__(instructions=instructions(stance))
+    def __init__(self, api: ParleyAPI, convo: Convo, stance: str, deliver_s: int = 300):
+        super().__init__(instructions=instructions(stance, deliver_s))
         self.api = api
         self.convo = convo
 
@@ -499,7 +506,7 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
     )
     session = AgentSession(llm=model)
-    agent = ParleyAgent(api, convo, settings.stance)
+    agent = ParleyAgent(api, convo, settings.stance, settings.deliver_deadline_s)
 
     @session.on("user_state_changed")
     def _user_state(ev) -> None:

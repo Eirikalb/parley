@@ -299,6 +299,8 @@ class ManagedRun:
         emit: Emit,
         update: Update,
         resume: str | None = None,
+        tools: list[Any] | None = None,
+        brief: str = "",
     ):
         self.parley_id = parley_id
         self.cwd = cwd
@@ -306,6 +308,8 @@ class ManagedRun:
         self.emit = emit
         self.update = update
         self.resume = resume
+        self.tools = tools or []  # Parley's own tools for this session, served as MCP server "parley"
+        self.brief = brief  # appended to Claude Code's system prompt
         self.claude_session_id: str | None = resume
         self.client = None
         self.reader: asyncio.Task | None = None
@@ -367,7 +371,7 @@ class ManagedRun:
         return True
 
     async def start(self, prompt: str) -> None:
-        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, create_sdk_mcp_server
 
         sdk_mode = (
             "default"
@@ -380,6 +384,12 @@ class ManagedRun:
             resume=self.resume,
             can_use_tool=self._can_use_tool,
             setting_sources=["user", "project", "local"],
+            system_prompt={"type": "preset", "preset": "claude_code", "append": self.brief}
+            if self.brief
+            else None,
+            mcp_servers={"parley": create_sdk_mcp_server("parley", tools=self.tools)} if self.tools else {},
+            # Parley's own tools only report back to Parley; they never need an approval.
+            allowed_tools=[f"mcp__parley__{t.name}" for t in self.tools],
         )
         self.client = ClaudeSDKClient(options=options)
         await self.client.connect()

@@ -36,6 +36,17 @@ class Approval(BaseModel):
     created_at: int = Field(default_factory=now_ms)
 
 
+class Delivery(BaseModel):
+    """What a request handed back: a pull request, a file, or (when the session gave nothing) its changes."""
+
+    kind: Literal["pr", "file", "changes", "message"]
+    title: str
+    summary: str = ""
+    artifact_id: str = ""
+    by_parley: bool = False  # Parley showed it because the session didn't deliver in time
+    at: int = Field(default_factory=now_ms)
+
+
 class Session(BaseModel):
     id: str
     source: Literal["claude-code", "viktor", "demo"]
@@ -57,6 +68,8 @@ class Session(BaseModel):
     cost_usd: float | None = None
     turns: int = 0
     attention: float = 0.0  # 0..1, how much this wants a human now (from triage)
+    deliver_by: int | None = None  # when the current request's deliverable is due (ms); None = nothing asked
+    delivered: Delivery | None = None  # what the current request handed back
 
     def spoken_label(self) -> str:
         return f"{self.title} ({self.repo})" if self.repo and self.repo not in self.title else self.title
