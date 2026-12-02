@@ -326,14 +326,7 @@ class ManagedRun:
         )
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self.pending[approval.id] = (approval, fut)
-        await self.update(
-            self.parley_id,
-            {
-                "status": Status.WAITING,
-                "status_reason": f"needs approval: {approval.summary}",
-                "pending_approval": approval,
-            },
-        )
+        await self._show_pending()
         await self.emit(
             SessionEvent(
                 session_id=self.parley_id,
@@ -343,19 +336,28 @@ class ManagedRun:
             )
         )
         # No timer. An approval nobody gave is not an approval.
-        allow, note = await fut
-        self.pending.pop(approval.id, None)
-        await self.update(
-            self.parley_id,
-            {
-                "status": Status.WORKING,
-                "status_reason": "approved" if allow else "denied",
-                "pending_approval": None,
-            },
-        )
+        try:
+            allow, note = await fut
+        finally:
+            # Also when the call is cancelled, so a dead prompt can't hide the ones behind it.
+            self.pending.pop(approval.id, None)
+        await self._show_pending(settled="approved" if allow else "denied")
         if allow:
             return PermissionResultAllow()
         return PermissionResultDeny(message=note or "The human denied this from Parley.")
+
+    async def _show_pending(self, settled: str = "working") -> None:
+        """Show the oldest unanswered approval. Claude asks for several at once when it calls tools in
+        parallel; each one blocks the session until it is answered, so none may drop out of sight."""
+        waiting = next((a for a, f in self.pending.values() if not f.done()), None)
+        await self.update(
+            self.parley_id,
+            {
+                "status": Status.WAITING if waiting else Status.WORKING,
+                "status_reason": f"needs approval: {waiting.summary}" if waiting else settled,
+                "pending_approval": waiting,
+            },
+        )
 
     def resolve(self, approval_id: str, allow: bool, note: str = "") -> bool:
         item = self.pending.get(approval_id)
@@ -443,10 +445,10 @@ class ManagedRun:
                             )
                         elif isinstance(b, ToolUseBlock):
                             summary = _tool_summary(b.name, b.input)
-                            await self.update(
-                                self.parley_id,
-                                {"last_tool": summary, "status": Status.WORKING, "status_reason": summary},
-                            )
+                            fields: dict[str, Any] = {"last_tool": summary}
+                            if not self.pending:
+                                fields |= {"status": Status.WORKING, "status_reason": summary}
+                            await self.update(self.parley_id, fields)
                             await self.emit(
                                 SessionEvent(session_id=self.parley_id, kind="tool", text=summary)
                             )
