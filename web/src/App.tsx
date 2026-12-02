@@ -4,9 +4,11 @@ import { Feed } from "./components/Feed";
 import { Header } from "./components/Header";
 import { Onboarding } from "./components/Onboarding";
 import { SessionRail } from "./components/SessionRail";
+import { Lightbox } from "./components/viewer/Lightbox";
 import { Stage } from "./components/Stage";
 import { api } from "./lib/api";
 import { CallProvider } from "./lib/call";
+import { usePrefs } from "./lib/prefs";
 import { useStore } from "./lib/store";
 import { useServerEvents } from "./lib/useServerEvents";
 
@@ -14,6 +16,8 @@ export default function App() {
   const config = useStore((s) => s.config);
   const setConfig = useStore((s) => s.setConfig);
   const name = useStore((s) => s.name);
+  const onScreen = useStore((s) => s.tab === "screen" && !!s.artifact && !!s.focusId);
+  const wide = usePrefs((p) => p.wide) && onScreen;
   const [err, setErr] = useState<string | null>(null);
   useServerEvents();
 
@@ -31,12 +35,13 @@ export default function App() {
     <CallProvider>
       <div className="app">
         <Header />
-        <div className="workspace">
+        <div className={`workspace${wide ? " wide" : ""}`}>
           <SessionRail />
           <Stage />
           <Feed />
         </div>
         <CallDock />
+        <Lightbox />
       </div>
     </CallProvider>
   );

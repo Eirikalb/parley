@@ -318,20 +318,21 @@ class ParleyAgent(Agent):
 
     @function_tool()
     async def show_on_screen(
-        self, context: RunContext, session: str, what: str = "diff", path: str = ""
+        self, context: RunContext, session: str, what: str = "diff", path: str = "", number: int = 0
     ) -> str:
         """Put something on everyone's screen instead of reading it aloud.
 
         Args:
             session: The session's id, or a few words of its title, or its repository name.
-            what: One of: diff (uncommitted changes), message (the agent's last message), transcript (recent activity), file.
-            path: For what=file, the path relative to the repository root.
+            what: One of: diff (uncommitted changes), message (the agent's last message), transcript (recent activity), file, pr (a pull request, with its checks, reviews and files).
+            path: For what=file, the path relative to the repository root. Images, video, audio and PDFs work too.
+            number: For what=pr, the pull request's number. Leave 0 for the one of the session's current branch.
         """
         try:
             data = await self._session(session)
             art = await self.api.post(
                 "/api/artifacts",
-                {"kind": what, "session_id": data["session"]["id"], "path": path or None, "by": "parley"},
+                {"kind": what, "session_id": data["session"]["id"], "path": path or None, "number": number or None, "by": "parley"},
             )
         except Exception as e:
             return f"Could not show it: {e}"

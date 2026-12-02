@@ -1,6 +1,7 @@
 import { Bell, Brain, NotebookPen } from "lucide-react";
 import { useState } from "react";
-import { ago, codeMarks, md } from "../lib/format";
+import { ago, codeMarks } from "../lib/format";
+import { md } from "../lib/markdown";
 import { useStore } from "../lib/store";
 import type { Decision } from "../types";
 import { Empty } from "./ui";

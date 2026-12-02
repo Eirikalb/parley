@@ -5,9 +5,10 @@ from __future__ import annotations
 import time
 import uuid
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 def now_ms() -> int:
@@ -92,11 +93,15 @@ class Decision(BaseModel):
 
 class Artifact(BaseModel):
     id: str = Field(default_factory=lambda: new_id("ar"))
-    kind: Literal["diff", "message", "transcript", "file", "plan", "recap"]
+    kind: Literal["diff", "message", "transcript", "file", "plan", "recap", "pr"]
     title: str
     session_id: str | None = None
     content: str
     language: str = "markdown"
+    events: list[SessionEvent] = Field(default_factory=list)  # what a transcript is made of
+    pr: dict[str, Any] | None = None  # the pull request, when kind is "pr"
+    assets: list[str] = Field(default_factory=list)  # media it shows, as written; fetched by position
+    _files: list[Path] = PrivateAttr(default_factory=list)  # where each asset is on disk; never sent
     shown_by: str = "parley"
     ts: int = Field(default_factory=now_ms)
 
