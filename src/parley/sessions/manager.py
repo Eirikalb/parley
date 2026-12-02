@@ -20,9 +20,10 @@ from typing import Any
 
 from .. import delivery
 from ..artifacts import diff_artifact, file_artifact, message_artifact, transcript_artifact
-from ..config import Settings
+from ..config import HOME_DIR, Settings
 from ..jev.client import JevClient
 from ..jev.decisions import triage
+from ..memory import Memory
 from ..pulls import pr_artifact
 from ..server.hub import Hub
 from . import claude_code
@@ -96,9 +97,12 @@ class SessionManager:
         self._settling: dict[str, _Settling] = {}  # transcript sessions that just went quiet
         self._requests: dict[str, int] = {}  # session id -> how many requests it has had (numbers the news)
         self._told: dict[str, set[str]] = {}  # session id -> news families announced for its current request
+        self.memory = Memory(None)  # on disk once started for real (see start); tests and demos keep it in memory
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
+        if not self.settings.demo:
+            self.memory = Memory(HOME_DIR / "memory.json")
         if self.settings.demo:
             self.demo = DemoSource(self._emit, self._update)
             for s in seed_sessions():
@@ -154,6 +158,10 @@ class SessionManager:
             "recaps": [r.model_dump(mode="json") for r in list(self.recaps)[-5:]],
         }
 
+    def brief(self, s: Session) -> str:
+        """The session's thread in a few lines, with what the human already heard and decided about it."""
+        return brief(s, self.recent_events(s.id, 300), self.memory.line(s.id))
+
     async def context(self, sid: str, part: str = "thread", path: str = "") -> str:
         """A session's real context for the voice model: its thread, or a closer look at one part of it."""
         s = self._require(sid)
@@ -180,6 +188,7 @@ class SessionManager:
     # ------------------------------------------------------------ writes
     async def send(self, sid: str, text: str, by: str) -> Session:
         s = self._require(sid)
+        self.memory.decided(s.id, f"sent it: {text}", by)
         if s.source == "demo" and self.demo:
             asyncio.create_task(self.demo.send(s.id, text, by))
         elif s.source == "viktor" and self.viktor:
@@ -219,6 +228,7 @@ class SessionManager:
         )
         self.sessions[sid] = s
         self.events[sid] = deque(maxlen=300)
+        self.memory.decided(sid, f"started it: {prompt}", by)
         await self._publish_session(s)
         await self._emit(SessionEvent(session_id=sid, kind="user", text=prompt, by=by))
         run = claude_code.ManagedRun(
@@ -270,20 +280,23 @@ class SessionManager:
         s = self._require(sid)
         if s.source == "demo" and self.demo:
             await self.demo.interrupt(s.id)
-            return True
-        if run := self.runs.get(s.id):
+        elif run := self.runs.get(s.id):
             await run.interrupt()
-            return True
-        return False
+        else:
+            return False
+        self.memory.decided(s.id, "stopped it")
+        return True
 
     async def resolve_approval(self, sid: str, approval_id: str, allow: bool, by: str) -> bool:
         s = self._require(sid)
         ok = False
+        asked = s.pending_approval.summary if s.pending_approval and s.pending_approval.id == approval_id else ""
         if s.source == "demo" and self.demo:
             ok = await self.demo.resolve(s.id, approval_id, allow)
         elif run := self.runs.get(s.id):
             ok = run.resolve(approval_id, allow, "" if allow else f"Denied by {by} from Parley.")
         if ok:
+            self.memory.decided(s.id, f"{'approved' if allow else 'denied'} {asked or 'its request'}", by)
             await self._emit(
                 SessionEvent(
                     session_id=s.id, kind="note", text=f"{'Approved' if allow else 'Denied'} by {by}."
@@ -501,14 +514,15 @@ class SessionManager:
         await self.hub.publish(
             "announcement",
             {
-                "key": f"{s.id}:{request}:{family}",
+                # The request's text is in the key, so a key still means the same news after a server restart.
+                "key": f"{s.id}:{request}:{_fp(s.last_user)}:{family}",
                 "session_id": s.id,
                 "session": s.spoken_label(),
                 "category": category,
                 "urgency": round(urgency, 2),
                 "verified": verified,
                 "summary": summary,
-                "thread": brief(s, self.recent_events(s.id, 300)),
+                "thread": self.brief(s),
             },
         )
         return True

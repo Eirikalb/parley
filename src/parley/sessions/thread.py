@@ -147,7 +147,7 @@ def _ago(ts_ms: int | None) -> str:
     return "just now" if m < 1 else f"{m} min ago" if m < 90 else f"{round(m / 60)} h ago"
 
 
-def brief(s: Session, events: list[SessionEvent]) -> str:
+def brief(s: Session, events: list[SessionEvent], memory: str = "") -> str:
     """The least the human needs to decide on a session right away: what it was asked, what it tried, what it
     needs now, and what is at stake. A few short lines for the voice model, not to be read out as is."""
     asked = requests(s, events, n=10)
@@ -166,6 +166,8 @@ def brief(s: Session, events: list[SessionEvent]) -> str:
     lines.append(f"Now: {now}" + (f" (since {waited})" if waited and s.status.value != "working" else ""))
     if stake:
         lines.append(f"At stake: {stake}")
+    if memory:
+        lines.append(memory)
     return "\n".join(lines)
 
 
