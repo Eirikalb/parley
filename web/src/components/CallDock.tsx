@@ -12,6 +12,7 @@ import { api } from "../lib/api";
 import { useCall } from "../lib/call";
 import { earcons } from "../lib/earcons";
 import { useStore } from "../lib/store";
+import { ModeIndicator } from "./ModeIndicator";
 import { Avatar, Kbd } from "./ui";
 
 const STATE_LABEL: Record<string, string> = {
@@ -92,6 +93,7 @@ function Live() {
         <div className="dock-status">
           <span className={`state state-${va.state}`}>{STATE_LABEL[va.state] ?? va.state}</span>
           {floorName && humans.length > 1 && <span className="dim">· talking with {floorName}</span>}
+          <ModeIndicator />
           {call.quiet && <span className="chip">quiet</span>}
         </div>
         {agentLate && !va.agent && (

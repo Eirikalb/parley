@@ -62,6 +62,11 @@ def render(path: Path) -> str:
             out.append(f"{at}     news in ({r.get('outcome')}): {r.get('category')} {r.get('session')}")
         elif k == "news.dropped":
             out.append(f"{at}     news dropped ({r.get('why')}): {r.get('session')}")
+        elif k == "tool":
+            out.append(f"{at}     tool {r.get('name')}({r.get('args', '')})")
+            if r.get("output"):
+                first = " ".join(str(r["output"]).split())[:300]
+                out.append(f"           -> {first}")
         elif k == "news.held":
             out.append(f"{at}     news still held at the end: {r.get('count')}")
         else:

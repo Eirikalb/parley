@@ -44,7 +44,7 @@ from .sessions.manager import SessionManager
 from .sessions.models import Delivery, Session, SessionEvent, Status
 
 CALL_S = 20 * 60
-DISCUSSION = (5 * 60, 12 * 60)  # a technical discussion about the first terminal session
+DISCUSSION = (5 * 60, 12 * 60)  # a technical discussion (deep mode) about the first terminal session
 POLL_S = 2.0
 TICK_S = 0.5
 SPEAK_S = 7.0  # how long Parley talks when it passes on news
@@ -266,7 +266,8 @@ class DeskAnnouncer:
         self.desk.offer(a)
 
     async def pick(self, snap: ConversationSnapshot, quiet: bool, focus: str | None) -> list[dict]:
-        self.desk.quiet = quiet
+        # The discussion is deep mode on one session (before, the model was meant to call quiet_mode instead).
+        self.desk.focus = focus
         items = self.desk.candidates(Moment(snap.user_speaking, snap.agent_speaking, snap.seconds_since_user_spoke))
         if not items:
             return []
@@ -392,8 +393,6 @@ async def run(policy: str = "desk", seed: int = 7, before: bool = False) -> Resu
         user, agent, since = talk.at(now)
         snap = ConversationSnapshot(user, agent, since, "", "the checkout flake")
         discussing = talk.discussing(now)
-        if hasattr(desk, "set_focus"):
-            desk.set_focus(focus if discussing else None, terms[0].title)
         picked = await desk.pick(snap, quiet=discussing, focus=focus if discussing else None)
         if policy != "legacy":  # the worker checks the session hasn't gone back to work before saying it
             picked = [a for a in picked if a["category"] == "delivered" or m.sessions[a["session_id"]].status != Status.WORKING]

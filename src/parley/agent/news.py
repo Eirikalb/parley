@@ -14,6 +14,8 @@ voice agent passes it on. It has no LiveKit in it, so the rules can be tested an
 * No override. Before, anything Jev held went out anyway after 45 seconds at the first three-second pause. Now held
   news stays held until a real lull, or until the human asks what's new.
 * Quiet holds routine news and questions; approvals and blockers still come through, as the quiet button promises.
+* Deep mode (`focus` set to one session): only news about that session may come in, and it is worked into the
+  discussion. Everything else is held, urgent or not, until the human steps back to the desk.
 * Stale routine news (older than `stale_s`) is not volunteered; it is still there when the human asks.
 """
 
@@ -80,6 +82,7 @@ class NewsDesk:
     budget: Budget = field(default_factory=Budget)
     clock: Callable[[], float] = time.time
     quiet: bool = False
+    focus: str | None = None  # deep mode: the one session being discussed
     queue: dict[str, News] = field(default_factory=dict)  # session id -> its latest untold news
     told: set[str] = field(default_factory=set)
     spoken_at: list[float] = field(default_factory=list)
@@ -107,6 +110,8 @@ class NewsDesk:
             return []
         if self.spoken_at and now - self.spoken_at[-1] < self.budget.min_gap_s:
             return []
+        if self.focus:  # deep mode: only the session under discussion
+            return sorted((n for n in self.queue.values() if n.session_id == self.focus), key=lambda n: n.at)
         urgent = [n for n in self.queue.values() if n.urgent]
         if self.quiet:  # what the quiet button promises: approvals and blockers still come through
             urgent = [n for n in urgent if n.category in ("approval", "blocked")]
@@ -148,8 +153,14 @@ class NewsDesk:
         return sorted(self.queue.values(), key=lambda n: (not n.urgent, n.at))
 
 
-def news_instructions(items: list[News], quiet: bool = False) -> str:
+def news_instructions(items: list[News], focus_title: str = "") -> str:
     """What the voice model is asked to say when it breaks in."""
+    if focus_title:
+        lines = "\n".join(f"- {n.summary}" for n in items)
+        return (
+            f"News about {focus_title}, the session you are discussing. Work it into the discussion in a sentence or "
+            f"two, saying what it changes for what you were just talking about, then carry on.\n{lines}"
+        )
     if len(items) > 1 and items[0].urgent:
         rest = "\n".join(f"- {n.summary}" for n in items[1:])
         return (
@@ -160,19 +171,13 @@ def news_instructions(items: list[News], quiet: bool = False) -> str:
         )
     if len(items) == 1:
         n = items[0]
-        hold = (
-            "If you are in a technical discussion with the human that this has nothing to do with, say nothing about "
-            "it now: no words, no mention that you are holding something. Otherwise: "
-            if quiet
-            else ""
-        )
         ask = (
             "End with one question about it."
             if n.urgent
             else "Don't ask anything unless a decision is obviously needed."
         )
         return (
-            f"{hold}Break in briefly with news from a background session. Say it in one or two short sentences, with your "
+            "Break in briefly with news from a background session. Say it in one or two short sentences, with your "
             f"recommendation if one is obvious, then stop. {ask} Don't call it an update, and don't ask a new question "
             "if they haven't answered your last one. "
             f"What happened: {n.summary}"
