@@ -1,11 +1,29 @@
 import { RoomContext } from "@livekit/components-react";
-import { ConnectionState, MediaDeviceFailure, Room, RoomEvent, Track, createLocalAudioTrack, type RemoteParticipant } from "livekit-client";
+import {
+  ConnectionState,
+  DisconnectReason,
+  MediaDeviceFailure,
+  Room,
+  RoomEvent,
+  Track,
+  createLocalAudioTrack,
+  type LocalTrackPublication,
+  type RemoteParticipant,
+} from "livekit-client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { earcons } from "./earcons";
 import { useStore } from "./store";
 
 type CallState = "idle" | "connecting" | "connected" | "error";
+/**
+ * How the line is holding up, said on screen. Phones lose the network, lock,
+ * and switch apps; the call should come back by itself and say so.
+ * - reconnecting: LiveKit is resuming the same call (seconds)
+ * - rejoining: the call dropped; joining again until it works or you hang up
+ * - back: it recovered (shown briefly)
+ */
+export type CallLink = "ok" | "reconnecting" | "rejoining" | "back";
 
 interface Call {
   room: Room;
@@ -16,6 +34,16 @@ interface Call {
   ptt: boolean;
   quiet: boolean;
   identity: string | null;
+  link: CallLink;
+  /** The browser won't play Parley's voice until you tap (iOS after a lock, autoplay rules). */
+  audioBlocked: boolean;
+  startAudio: () => Promise<void>;
+  /** The phone itself paused the mic: screen locked, another app took it, a Bluetooth switch. */
+  micPaused: boolean;
+  restartMic: () => Promise<void>;
+  /** Keep the screen on during a call (phones only). */
+  keepAwake: boolean;
+  setKeepAwake: (on: boolean) => void;
   join: () => Promise<void>;
   leave: () => Promise<void>;
   setMic: (on: boolean) => Promise<void>;
@@ -39,6 +67,9 @@ const agentOf = (room: Room): RemoteParticipant | undefined =>
   [...room.remoteParticipants.values()].find((p) => p.isAgent || p.identity.startsWith("agent"));
 
 const MIC_OPTIONS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const touch = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+/** Drops we rejoin after. Hanging up, being removed, or joining twice as the same person are final. */
+const FINAL = new Set<DisconnectReason | undefined>([DisconnectReason.CLIENT_INITIATED, DisconnectReason.DUPLICATE_IDENTITY, DisconnectReason.PARTICIPANT_REMOVED]);
 
 /** What went wrong with the mic, and what the person can do about it. */
 function micProblem(e: unknown): string {
@@ -71,8 +102,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [ptt, setPttState] = useState(localStorage.getItem("parley.ptt") === "on");
   const [quiet, setQuiet] = useState(false);
   const [identity, setIdentity] = useState<string | null>(null);
+  const [link, setLink] = useState<CallLink>("ok");
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [micPaused, setMicPaused] = useState(false);
+  const [keepAwake, setKeepAwakeState] = useState(localStorage.getItem("parley.awake") !== "off" && touch);
   const pttRef = useRef(ptt);
   pttRef.current = ptt;
+  // You meant to be on the call: set by Start call, cleared only by hanging up.
+  const wantCall = useRef(false);
+  const retry = useRef<{ timer: number | undefined; attempt: number }>({ timer: undefined, attempt: 0 });
 
   const rpc = useCallback(
     async (method: string, payload = "{}") => {
@@ -134,32 +172,90 @@ export function CallProvider({ children }: { children: ReactNode }) {
     await rpc("parley.floor");
   }, [rpc]);
 
-  const join = useCallback(async () => {
-    const { config, name, room: roomName } = useStore.getState();
-    if (!config) return;
+  /** Get into the room. `rejoin` keeps the mic as it was and says "back" instead of chiming. */
+  const connect = useCallback(
+    async (rejoin: boolean) => {
+      const { config, name, room: roomName } = useStore.getState();
+      if (!config) return;
+      const micWas = rejoin ? wantMic.current : !pttRef.current;
+      setState("connecting");
+      setError(null);
+      setMicError(null);
+      try {
+        const t = await api.token(name || "you", roomName);
+        if (!wantCall.current) return; // hung up while the token was on its way
+        await room.connect(config.livekit_url, t.token);
+        setIdentity(t.identity);
+        retry.current.attempt = 0;
+        if (rejoin) setLink("back");
+        else earcons.join();
+        setState("connected");
+        setAudioBlocked(!room.canPlaybackAudio);
+        // After joining, so an unanswered permission prompt can't hold up the call.
+        void setMic(micWas && !pttRef.current);
+      } catch (e) {
+        if (rejoin && wantCall.current) return scheduleRejoin.current();
+        wantCall.current = false;
+        setError(e instanceof Error ? e.message : String(e));
+        setState("error");
+      }
+    },
+    [room, setMic],
+  );
+
+  // Rejoin with backoff: 1, 2, 4, 8, then every 15 s. A hidden page waits until it's back in front.
+  const scheduleRejoin = useRef<() => void>(() => {});
+  scheduleRejoin.current = () => {
+    if (!wantCall.current) return;
+    setLink("rejoining");
     setState("connecting");
-    setError(null);
-    setMicError(null);
-    try {
-      const t = await api.token(name || "you", roomName);
-      await room.connect(config.livekit_url, t.token);
-      setIdentity(t.identity);
-      earcons.join();
-      setState("connected");
-      // After joining, so an unanswered permission prompt can't hold up the call.
-      void setMic(!pttRef.current);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setState("error");
-    }
-  }, [room, setMic]);
+    clearTimeout(retry.current.timer);
+    const wait = Math.min(15000, 1000 * 2 ** retry.current.attempt++);
+    retry.current.timer = window.setTimeout(() => {
+      if (document.visibilityState === "hidden") return; // resumed by the visibility listener
+      void connect(true);
+    }, wait);
+  };
+
+  const join = useCallback(async () => {
+    // iOS only lets audio start inside the tap itself, so unlock playback before anything awaits.
+    void room.startAudio().catch(() => {});
+    earcons.unlock();
+    wantCall.current = true;
+    retry.current.attempt = 0;
+    setLink("ok");
+    await connect(false);
+  }, [room, connect]);
 
   const leave = useCallback(async () => {
+    wantCall.current = false;
     wantMic.current = false;
+    clearTimeout(retry.current.timer);
+    setLink("ok");
     await room.disconnect();
     setState("idle");
     setMicOn(false);
   }, [room]);
+
+  const startAudio = useCallback(async () => {
+    await room.startAudio().catch(() => {});
+    setAudioBlocked(!room.canPlaybackAudio);
+  }, [room]);
+
+  const restartMic = useCallback(async () => {
+    const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+    try {
+      await pub?.audioTrack?.restartTrack(MIC_OPTIONS);
+      setMicPaused(false);
+    } catch (e) {
+      setMicError(micProblem(e));
+    }
+  }, [room]);
+
+  const setKeepAwake = useCallback((on: boolean) => {
+    localStorage.setItem("parley.awake", on ? "on" : "off");
+    setKeepAwakeState(on);
+  }, []);
 
   const setPtt = useCallback(
     (on: boolean) => {
@@ -193,19 +289,128 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const onJoin = (p: RemoteParticipant) => {
       if (p.isAgent && room.remoteParticipants.size <= 1) void takeFloor();
     };
-    const onDisc = () => {
-      wantMic.current = false;
+    const onDisc = (reason?: DisconnectReason) => {
       setMicOn(false);
       setMicError(null);
+      setMicPaused(false);
+      if (wantCall.current && !FINAL.has(reason)) return scheduleRejoin.current();
+      wantCall.current = false;
+      wantMic.current = false;
+      setLink("ok");
       setState("idle");
+    };
+    const onReconnecting = () => setLink("reconnecting");
+    const onReconnected = () => setLink("back");
+    const onPlayback = () => setAudioBlocked(!room.canPlaybackAudio);
+    // The OS can pause the mic under us (lock screen, a phone call, Siri). Say so, and pick it back up.
+    const onPublished = (pub: LocalTrackPublication) => {
+      const mst = pub.source === Track.Source.Microphone ? pub.track?.mediaStreamTrack : undefined;
+      if (!mst) return;
+      mst.addEventListener("mute", () => setMicPaused(true));
+      mst.addEventListener("unmute", () => setMicPaused(false));
+      mst.addEventListener("ended", () => setMicPaused(true));
     };
     room.on(RoomEvent.ParticipantConnected, onJoin);
     room.on(RoomEvent.Disconnected, onDisc);
+    room.on(RoomEvent.Reconnecting, onReconnecting);
+    room.on(RoomEvent.SignalReconnecting, onReconnecting);
+    room.on(RoomEvent.Reconnected, onReconnected);
+    room.on(RoomEvent.AudioPlaybackStatusChanged, onPlayback);
+    room.on(RoomEvent.LocalTrackPublished, onPublished);
     return () => {
       room.off(RoomEvent.ParticipantConnected, onJoin);
       room.off(RoomEvent.Disconnected, onDisc);
+      room.off(RoomEvent.Reconnecting, onReconnecting);
+      room.off(RoomEvent.SignalReconnecting, onReconnecting);
+      room.off(RoomEvent.Reconnected, onReconnected);
+      room.off(RoomEvent.AudioPlaybackStatusChanged, onPlayback);
+      room.off(RoomEvent.LocalTrackPublished, onPublished);
     };
   }, [room, takeFloor]);
+
+  // "Back" is news for a moment, then it's just a call again.
+  useEffect(() => {
+    if (link !== "back") return;
+    const t = setTimeout(() => setLink("ok"), 3500);
+    return () => clearTimeout(t);
+  }, [link]);
+
+  // Coming back to the page (unlocking the phone, switching back from another app, the network
+  // returning): rejoin now instead of waiting out the backoff, and check the mic and speaker.
+  useEffect(() => {
+    const resume = () => {
+      if (document.visibilityState !== "visible" || !wantCall.current) return;
+      if (room.state === ConnectionState.Disconnected) {
+        retry.current.attempt = 0;
+        clearTimeout(retry.current.timer);
+        setLink("rejoining");
+        void connect(true);
+      }
+      setAudioBlocked(!room.canPlaybackAudio);
+      const mst = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack;
+      if (mst) setMicPaused(mst.muted || mst.readyState === "ended");
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [room, connect]);
+
+  // Keep the screen on while on a call, so it doesn't lock (and pause the mic) mid-sentence.
+  useEffect(() => {
+    if (state !== "connected" || !keepAwake || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let gone = false;
+    const grab = async () => {
+      if (document.visibilityState !== "visible" || (lock && !lock.released)) return;
+      try {
+        const l = await navigator.wakeLock.request("screen");
+        if (gone) void l.release();
+        else lock = l;
+      } catch {
+        /* low battery mode, or not allowed: the screen may lock */
+      }
+    };
+    void grab();
+    document.addEventListener("visibilitychange", grab);
+    return () => {
+      gone = true;
+      document.removeEventListener("visibilitychange", grab);
+      void lock?.release();
+    };
+  }, [state, keepAwake]);
+
+  // Lock screen and headset controls: the call shows as a call, and its buttons mute or hang up.
+  useEffect(() => {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    const handlers: [string, MediaSessionActionHandler | null][] = [
+      ["togglemicrophone", state === "connected" ? () => void setMic(!room.localParticipant.isMicrophoneEnabled) : null],
+      ["hangup", state === "connected" ? () => void leave() : null],
+    ];
+    for (const [action, fn] of handlers) {
+      try {
+        ms.setActionHandler(action as MediaSessionAction, fn);
+      } catch {
+        /* this browser doesn't know that action */
+      }
+    }
+    if (state === "connected" && typeof MediaMetadata !== "undefined") {
+      ms.metadata = new MediaMetadata({ title: "On a call with Parley", artist: useStore.getState().room });
+    } else if (state === "idle") ms.metadata = null;
+  }, [state, room, setMic, leave]);
+  useEffect(() => {
+    const ms = navigator.mediaSession as (MediaSession & { setMicrophoneActive?: (on: boolean) => void }) | undefined;
+    try {
+      ms?.setMicrophoneActive?.(micOn);
+    } catch {
+      /* not supported */
+    }
+  }, [micOn]);
 
   // Recover as soon as the mic is allowed in browser settings, without rejoining.
   useEffect(() => {
@@ -260,9 +465,41 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [room, setMic, stopTalking, takeFloor]);
 
-  useEffect(() => () => void room.disconnect(), [room]);
+  useEffect(
+    () => () => {
+      wantCall.current = false;
+      clearTimeout(retry.current.timer);
+      void room.disconnect();
+    },
+    [room],
+  );
 
-  const value: Call = { room, state, error, micError, micOn, ptt, quiet, identity, join, leave, setMic, retryMic, setPtt, toggleQuiet, takeFloor, stopTalking, type };
+  const value: Call = {
+    room,
+    state,
+    error,
+    micError,
+    micOn,
+    ptt,
+    quiet,
+    identity,
+    link,
+    audioBlocked,
+    startAudio,
+    micPaused,
+    restartMic,
+    keepAwake,
+    setKeepAwake,
+    join,
+    leave,
+    setMic,
+    retryMic,
+    setPtt,
+    toggleQuiet,
+    takeFloor,
+    stopTalking,
+    type,
+  };
   return (
     <RoomContext.Provider value={room}>
       <CallCtx.Provider value={value}>{children}</CallCtx.Provider>

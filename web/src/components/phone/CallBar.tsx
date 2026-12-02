@@ -1,5 +1,5 @@
 import { RoomAudioRenderer, useMultibandTrackVolume, useParticipantAttributes, useParticipants, useTranscriptions, useVoiceAssistant } from "@livekit/components-react";
-import { ArrowUp, BellOff, Hand, Keyboard, Mic, MicOff, MoreHorizontal, PhoneOff, Radio, Square, Volume2, VolumeX } from "lucide-react";
+import { ArrowUp, BellOff, Hand, Keyboard, Mic, MicOff, MoreHorizontal, PhoneOff, Radio, Square, Sun, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { useCall } from "../../lib/call";
@@ -21,6 +21,7 @@ export function CallBar() {
 function Idle() {
   const call = useCall();
   const hasVoice = useStore((s) => s.config?.has_voice);
+  const rejoining = call.link === "rejoining";
   return (
     <div className="callbar-idle">
       {call.error && (
@@ -28,9 +29,17 @@ function Idle() {
           {call.error}
         </div>
       )}
+      {rejoining && (
+        <div className="callbar-link warn" role="status">
+          <span className="spinner" /> The call dropped. Rejoining…
+          <button className="linkish" onClick={call.leave}>
+            Hang up
+          </button>
+        </div>
+      )}
       <button className="call-big" onClick={call.join} disabled={call.state === "connecting" || !hasVoice}>
         <Radio size={20} />
-        {call.state === "connecting" ? "Connecting…" : "Start call"}
+        {rejoining ? "Rejoining…" : call.state === "connecting" ? "Connecting…" : "Start call"}
       </button>
       {!hasVoice && <div className="callbar-hint">The host hasn't added a voice key yet.</div>}
     </div>
@@ -73,6 +82,20 @@ function Live() {
         </span>
       </button>
 
+      <LinkStatus />
+      {call.audioBlocked && (
+        <button className="call-big" onClick={call.startAudio}>
+          <Volume2 size={20} /> Tap to hear Parley
+        </button>
+      )}
+      {call.micPaused && (
+        <div className="callbar-warn" role="alert">
+          Your phone paused the microphone (the screen locked, or another app took it).{" "}
+          <button className="linkish" onClick={call.restartMic}>
+            Turn it back on
+          </button>
+        </div>
+      )}
       {agentLate && !va.agent && (
         <div className="callbar-warn">
           Parley hasn't joined.{" "}
@@ -101,6 +124,11 @@ function Live() {
             <BellOff size={18} /> {call.quiet ? "Quiet: routine news held" : "Quiet mode"}
           </button>
           <SoundToggle />
+          {"wakeLock" in navigator && (
+            <button className={`more-row${call.keepAwake ? " on" : ""}`} onClick={() => call.setKeepAwake(!call.keepAwake)}>
+              <Sun size={18} /> {call.keepAwake ? "Screen stays on during calls" : "Keep the screen on"}
+            </button>
+          )}
           {!iHaveFloor && humans.length > 1 && (
             <button className="more-row" onClick={call.takeFloor}>
               <Hand size={18} /> Take the floor
@@ -161,6 +189,24 @@ function MicButton() {
       <span>{call.micOn ? "Talking" : "Hold"}</span>
     </button>
   );
+}
+
+/** The line, in words: losing it, getting it back. */
+function LinkStatus() {
+  const { link } = useCall();
+  if (link === "reconnecting")
+    return (
+      <div className="callbar-link warn" role="status">
+        <span className="spinner" /> Connection lost. Reconnecting…
+      </div>
+    );
+  if (link === "back")
+    return (
+      <div className="callbar-link ok" role="status">
+        Back on the call.
+      </div>
+    );
+  return null;
 }
 
 function SoundToggle() {

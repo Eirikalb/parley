@@ -46,10 +46,17 @@ function Idle() {
         <span className="call-glyph">
           <Radio size={18} />
         </span>
-        {call.state === "connecting" ? "Connecting…" : "Start call"}
+        {call.link === "rejoining" ? "Rejoining…" : call.state === "connecting" ? "Connecting…" : "Start call"}
       </button>
       <div className="dock-hint">
-        {!hasVoice ? (
+        {call.link === "rejoining" ? (
+          <span className="err">
+            The call dropped. Rejoining…{" "}
+            <button className="linkish" onClick={call.leave}>
+              Hang up
+            </button>
+          </span>
+        ) : !hasVoice ? (
           "Add a Gemini key to talk to Parley."
         ) : call.error ? (
           <span className="err">{call.error}</span>
@@ -104,6 +111,24 @@ function Live() {
           </div>
         )}
         {call.error && <div className="captions warn">{call.error}</div>}
+        {call.link === "reconnecting" && <div className="captions warn">Connection lost. Reconnecting…</div>}
+        {call.link === "back" && <div className="captions ok">Back on the call.</div>}
+        {call.audioBlocked && (
+          <div className="captions warn">
+            The browser is holding Parley's voice.{" "}
+            <button className="linkish" onClick={call.startAudio}>
+              Turn sound on
+            </button>
+          </div>
+        )}
+        {call.micPaused && (
+          <div className="captions warn">
+            The microphone was paused by the system.{" "}
+            <button className="linkish" onClick={call.restartMic}>
+              Turn it back on
+            </button>
+          </div>
+        )}
         {call.micError && (
           <div className="captions warn" role="alert">
             {call.micError}{" "}

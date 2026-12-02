@@ -40,15 +40,24 @@ export function PhonePair({ onClose }: { onClose: () => void }) {
 
 /** Reached through the tunnel without pairing: say how to get in, and nothing else. */
 export function Unpaired() {
+  const expired = new URLSearchParams(location.search).get("pair") === "expired";
+  const homeScreen = matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone;
   return (
     <div className="onboard">
       <div className="onboard-card">
         <Logo />
         <h1>Pair this device first.</h1>
+        {expired && <div className="form-error">That pairing link was used already or has expired. Make a new one.</div>}
         <p className="lead">
           This Parley is private. On the computer running it, click <b>Phone</b> at the top, or run <code>parley phone</code>, and scan
           the code with this device's camera.
         </p>
+        {homeScreen && (
+          <p className="fine">
+            Opened from the Home Screen? It keeps its own sign-in, apart from the browser. Pair in the browser first, then remove this icon
+            and add Parley to the Home Screen again from there.
+          </p>
+        )}
       </div>
     </div>
   );

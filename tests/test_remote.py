@@ -86,9 +86,11 @@ def test_pairing_makes_the_phone_a_host_once(app):
         with phone.websocket_connect("/ws", headers={"cookie": f"parley_device={token}"}) as ws:
             assert ws.receive_json()["type"] == "snapshot"
 
-        # The link works once.
+        # The link works once. A used one lands on the app, which says it expired.
         other = tunnel(app)
-        assert other.get(path, follow_redirects=False).status_code == 410
+        r = other.get(path, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/?pair=expired"
+        assert "set-cookie" not in r.headers
         assert other.get("/api/config").status_code == 401
 
 
@@ -128,3 +130,33 @@ def test_forwarding_headers_mark_a_request_relayed_whatever_the_peer(app):
     c = TestClient(app, base_url=PUBLIC, client=("203.0.113.9", 50004), headers=TUNNEL)
     with c:
         assert c.get("/api/config").status_code == 401
+
+
+def test_a_home_screen_app_pairs_itself_from_a_paired_phones_manifest(app):
+    with local(app) as host, tunnel(app) as phone:
+        # Unpaired, the manifest starts at the page that asks you to pair.
+        assert phone.get("/manifest.webmanifest").json()["start_url"] == "/"
+        phone.get(f"/api/pair/{host.post('/api/pair', json={}).json()['code']}")
+        m = phone.get("/manifest.webmanifest")
+        assert m.headers["cache-control"] == "no-store, private"
+        start = m.json()["start_url"]
+        assert start.startswith("/api/pair/install/")
+
+        # The Home Screen app has its own, empty cookie jar.
+        home_screen = tunnel(app)
+        assert home_screen.get("/api/config").status_code == 401
+        r = home_screen.get(start, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/"
+        assert home_screen.get("/api/config").json()["is_host"] is True
+        assert [d["name"] for d in host.get("/api/devices").json()] == ["device", "device (Home Screen)"]
+
+        # Unpairing ends it, install links included.
+        host.post("/api/devices/forget", json={})
+        again = tunnel(app)
+        assert again.get(start, follow_redirects=False).headers["location"] == "/?pair=expired"
+        assert again.get("/api/config").status_code == 401
+
+
+def test_the_host_machine_gets_a_plain_manifest(app):
+    with local(app) as host:
+        assert host.get("/manifest.webmanifest").json()["start_url"] == "/"

@@ -123,10 +123,31 @@ class Devices:
         exp = self._codes.pop(code, 0)
         if exp < time.time():
             return None
+        return self._add(_device_name(user_agent))
+
+    def _add(self, name: str) -> str:
         token = secrets.token_urlsafe(32)
-        self._known[_digest(token)] = {"name": _device_name(user_agent), "paired_at": int(time.time())}
+        self._known[_digest(token)] = {"name": name, "paired_at": int(time.time())}
         self._save()
         return token
+
+    # ---------------------------------------------------------------- the Home Screen
+    # On iPhone, an app added to the Home Screen keeps its own cookies, apart from Safari's, so it
+    # starts unpaired. A paired device's manifest therefore starts the app at an install link that
+    # pairs it. The link only goes to a device that is already paired, and `forget_all` ends it.
+    def install_link(self, conn: HTTPConnection) -> str | None:
+        rec = self._known.get(_digest(self.token_of(conn)))
+        if rec is None:
+            return None
+        token = secrets.token_urlsafe(24)
+        rec["installs"] = [*rec.get("installs", [])[-4:], _digest(token)]  # the last few stay valid
+        self._save()
+        return f"/api/pair/install/{token}"
+
+    def redeem_install(self, token: str) -> str | None:
+        d = _digest(token)
+        rec = next((r for r in list(self._known.values()) if d in r.get("installs", [])), None)
+        return self._add(f"{rec['name']} (Home Screen)") if rec else None
 
     # ---------------------------------------------------------------- checking
     def token_of(self, conn: HTTPConnection) -> str:
@@ -137,7 +158,7 @@ class Devices:
         return bool(token) and _digest(token) in self._known
 
     def list(self) -> list[dict]:
-        return list(self._known.values())
+        return [{"name": r["name"], "paired_at": r["paired_at"]} for r in self._known.values()]
 
     def forget_all(self) -> int:
         n = len(self._known)

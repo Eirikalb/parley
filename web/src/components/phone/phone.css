@@ -173,6 +173,12 @@
 .callbar-hint { margin-top: 6px; text-align: center; font-size: 12.5px; color: var(--dim); }
 .callbar-warn { margin-bottom: 8px; font-size: 13px; line-height: 1.4; color: var(--amber); }
 .callbar-idle .callbar-warn { color: var(--red); }
+.callbar-link { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13.5px; font-weight: 550; }
+.callbar-link.warn { color: var(--amber); }
+.callbar-link.warn .spinner { border-color: color-mix(in srgb, var(--amber) 30%, transparent); border-top-color: var(--amber); }
+.callbar-link.ok { color: var(--green); }
+.callbar-link .linkish { margin-left: auto; }
+.callbar-live > .call-big { margin-bottom: 8px; }
 
 .callbar-status { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 0 8px; border: 0; background: none; text-align: left; }
 .orb-mini { width: 44px; height: 36px; flex: none; gap: 3px; border-radius: 11px; }
