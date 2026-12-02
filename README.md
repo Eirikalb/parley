@@ -133,7 +133,7 @@ Keys pasted into the browser go to `~/.parley/.env`, never into the repository. 
 | `PARLEY_STANCE` | `direct` | `gentle`, `direct` or `devils-advocate` |
 | `PARLEY_SILENCE_MS` | `900` | How long a pause ends your turn. Longer means fewer cut-offs while you think |
 | `PARLEY_DELIVER_S` | `300` | Every request ends in a pull request or a file to review, on screen, within this many seconds. The session is told to wrap up a minute before |
-| `PARLEY_PHONE` | | `1` is the same as `parley up --phone` |
+| `PARLEY_PHONE` | | `1` is the same as `parley up --phone`. In `~/.parley/.env`, a copy running with `--follow` turns it on at its next restart |
 | `PARLEY_PUBLIC_URL` | | An https address of your own in front of Parley, used for phone pairing instead of a quick tunnel |
 | `PARLEY_FOLLOW` | | A branch to follow, e.g. `origin/main`: whatever merges there goes live within a minute (same as `parley up --follow`) |
 | `PARLEY_PERMISSION_MODE` | `default` | `default` (ask for edits and commands), `acceptEdits`, `bypassPermissions` |

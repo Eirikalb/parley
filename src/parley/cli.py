@@ -111,7 +111,9 @@ def cmd_up(args: argparse.Namespace) -> int:
         return 1
 
     tunnel_pid = 0
-    if args.phone and not os.environ.get("PARLEY_PUBLIC_URL"):
+    # From the flag, or PARLEY_PHONE=1 in ~/.parley/.env: a running `--follow` copy picks that up when it restarts.
+    phone = args.phone or s.phone
+    if phone and not os.environ.get("PARLEY_PUBLIC_URL"):
         found = tunnel.adopt()
         try:
             tunnel_pid, url = found or tunnel.start(s.port, HOME_DIR / "tunnel.log")
@@ -168,7 +170,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     say(f"  ✓ Parley server  {s.server_url}", "g")
     if args.share:
         say(f"  ↗ Share link      http://{lan_ip()}:{s.port}  (same network)", "y")
-    if args.phone:
+    if phone:
         show_pairing(s.port)
 
     def start_agent() -> None:
@@ -313,7 +315,6 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument(
         "--phone",
         action="store_true",
-        default=os.environ.get("PARLEY_PHONE", "") not in ("", "0"),
         help="an https address for your phone (Cloudflare quick tunnel) and a QR code to pair it",
     )
     up.add_argument("--no-browser", action="store_true")
