@@ -31,6 +31,8 @@ from livekit.plugins import google
 from ..config import load_settings
 from ..jev.client import JevClient
 from ..jev.decisions import ConversationSnapshot, should_interrupt
+from .calllog import CallLog
+from .news import Moment, News, NewsDesk, news_instructions
 from .prompt import instructions
 
 log = logging.getLogger("parley.agent")
@@ -190,10 +192,13 @@ def repo_cwd(sessions: list[dict], name: str) -> str | None:
 
 
 class ParleyAgent(Agent):
-    def __init__(self, api: ParleyAPI, convo: Convo, stance: str, deliver_s: int = 300):
+    def __init__(
+        self, api: ParleyAPI, convo: Convo, stance: str, deliver_s: int = 300, desk: NewsDesk | None = None
+    ):
         super().__init__(instructions=instructions(stance, deliver_s))
         self.api = api
         self.convo = convo
+        self.desk = desk or NewsDesk()
 
     async def _session(self, ref: str) -> dict:
         data = await self.api.get(f"/api/sessions/{ref}")
@@ -220,6 +225,7 @@ class ParleyAgent(Agent):
         except Exception:
             return f"No session matches '{session}'. Call list_sessions to see what exists."
         s = data["session"]
+        self.desk.drop(s["id"])  # whatever was queued about it is covered by this
         recent = [f"{e['kind']}: {e['text'][:200]}" for e in data["events"][-6:]]
         return (
             f"{_line(s)}\nBranch: {code(s.get('branch', ''))}\nAsked: {s.get('last_user', '')[:500]}\nLast message: {s.get('last_assistant', '')[-1200:]}\n"
@@ -400,26 +406,55 @@ class ParleyAgent(Agent):
         return f"'{art['title']}' is on everyone's screen. Say so briefly; don't read it."
 
     @function_tool()
+    async def catch_up(self, context: RunContext) -> str:
+        """What background news is waiting that you haven't told the human yet. Call it when they ask what's new,
+        what else there is, or what they missed. What it returns counts as told."""
+        items = self.desk.held()
+        if not items:
+            return "Nothing new is waiting."
+        self.desk.mark_told(items, interrupted=False)
+        lines = "\n".join(f"- {'URGENT ' if n.urgent else ''}{n.summary}" for n in items)
+        return (
+            f"{len(items)} waiting, most important first. Lead with how many, take the most urgent one the usual "
+            f"way, and name the rest in a few words each:\n{lines}"
+        )
+
+    @function_tool()
     async def quiet_mode(self, context: RunContext, on: bool) -> str:
         """Hold background updates (except approvals and blockers) until the human asks for them.
 
         Args:
             on: True to hold updates, False to resume them.
         """
-        self.convo.quiet = on
+        self.convo.quiet = self.desk.quiet = on
         return "Holding non-urgent updates." if on else "Updates resumed."
 
 
 # ------------------------------------------------------------------ background updates
 class Announcer:
-    def __init__(self, session: AgentSession, api: ParleyAPI, jev: JevClient, convo: Convo, ws_url: str):
+    """Feeds the server's announcements to the news desk, and breaks in when the desk and Jev both say so."""
+
+    def __init__(
+        self,
+        session: AgentSession,
+        api: ParleyAPI,
+        jev: JevClient,
+        convo: Convo,
+        ws_url: str,
+        desk: NewsDesk,
+        calls: CallLog | None = None,
+    ):
         self.session = session
         self.api = api
         self.jev = jev
         self.convo = convo
         self.ws_url = ws_url
-        self.queue: list[dict] = []
-        self.said: set[str] = set()
+        self.desk = desk
+        self.calls = calls
+
+    def _log(self, kind: str, **fields) -> None:
+        if self.calls:
+            self.calls.write(kind, **fields)
 
     async def listen(self) -> None:
         import websockets
@@ -431,49 +466,65 @@ class Announcer:
                         msg = json.loads(raw)
                         if msg.get("type") == "announcement":
                             a = msg["payload"]
-                            key = f"{a['session_id']}:{a['category']}:{a['summary'][:60]}"
-                            if key not in self.said:
-                                a["key"], a["queued_at"] = key, time.time()
-                                self.queue.append(a)
+                            outcome = self.desk.offer(a)
+                            self._log(
+                                "news.in",
+                                outcome=outcome,
+                                key=a.get("key"),
+                                category=a["category"],
+                                session=a.get("session"),
+                                summary=a["summary"],
+                            )
             except Exception as e:  # noqa: BLE001 - reconnect forever
                 log.warning("announcer socket: %s", e)
                 await asyncio.sleep(2)
 
+    async def _still_true(self, n: News) -> bool:
+        """A session that went back to work since its news came in has moved on; don't report the old state."""
+        if n.category == "delivered":
+            return True  # the deliverable is on screen whatever the session does next
+        try:
+            s = (await self.api.get(f"/api/sessions/{n.session_id}"))["session"]
+        except Exception:  # noqa: BLE001 - can't check; say it
+            return True
+        return s["status"] != "working"
+
     async def deliver(self) -> None:
         while True:
-            await asyncio.sleep(0.6)
-            if not self.queue or self.convo.agent_state in ("speaking", "thinking", "initializing"):
-                continue
-            self.queue.sort(key=lambda a: -a["urgency"])
-            a = self.queue[0]
-            urgent = a["category"] in ("approval", "blocked")
-            if self.convo.quiet and not urgent:
-                continue
-            go, decision = await should_interrupt(
-                self.jev, self.convo.snapshot(), a["summary"], a["urgency"], a["session_id"]
+            await asyncio.sleep(0.5)
+            c = self.convo
+            self.desk.quiet = c.quiet
+            moment = Moment(
+                user_speaking=c.user_speaking,
+                agent_busy=c.agent_state in ("speaking", "thinking", "initializing"),
+                seconds_since_user_spoke=time.time() - c.last_user_at,
             )
-            waited = time.time() - a["queued_at"]
-            if not go and not (
-                waited > 45 and not self.convo.user_speaking and time.time() - self.convo.last_user_at > 3
-            ):
-                await asyncio.sleep(1.5)
+            items = self.desk.candidates(moment)
+            if not items:
                 continue
-            self.queue.pop(0)
-            self.said.add(a["key"])
+            urgency = max(n.urgency for n in items)
+            go, decision = await should_interrupt(
+                self.jev, c.snapshot(), " ".join(n.summary for n in items), urgency, items[0].session_id
+            )
+            if not go:
+                self.desk.not_now()
+                continue
+            fresh = []
+            for n in items:
+                if await self._still_true(n):
+                    fresh.append(n)
+                else:
+                    self.desk.drop(n.session_id)
+                    self._log("news.dropped", why="session went back to work", key=n.key, session=n.session)
+            if not fresh:
+                continue
+            self.desk.mark_told(fresh)
+            self._log("news.said", keys=[n.key for n in fresh], summaries=[n.summary for n in fresh])
             try:
                 await self.api.post("/api/decisions", {"decision": decision.model_dump(mode="json")})
             except RuntimeError:
                 pass
-            self.session.generate_reply(
-                instructions=(
-                    "A background coding session just changed. If you are in a technical discussion with the human "
-                    "that this has nothing to do with, say nothing about it now: no words, no mention that you are "
-                    "holding something. Otherwise tell the human in one or two short sentences, "
-                    "with your recommendation if one is obvious, then stop. Don't announce it as an update; just say it. "
-                    "Ask at most one question, and none if they haven't answered your last one yet. "
-                    f"What happened: {a['summary']}"
-                )
-            )
+            self.session.generate_reply(instructions=news_instructions(fresh, self.desk.quiet))
 
 
 # ------------------------------------------------------------------ entrypoint
@@ -506,7 +557,9 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
     )
     session = AgentSession(llm=model)
-    agent = ParleyAgent(api, convo, settings.stance, settings.deliver_deadline_s)
+    desk = NewsDesk()
+    calls = CallLog(ctx.room.name)
+    agent = ParleyAgent(api, convo, settings.stance, settings.deliver_deadline_s, desk)
 
     @session.on("user_state_changed")
     def _user_state(ev) -> None:
@@ -523,6 +576,18 @@ async def entrypoint(ctx: JobContext) -> None:
         convo.last_user_at = time.time()
         if ev.is_final:
             convo.last_user_text = ev.transcript
+
+    @session.on("conversation_item_added")
+    def _said(ev) -> None:
+        item = ev.item
+        role, text = getattr(item, "role", None), getattr(item, "text_content", None)
+        if role in ("user", "assistant") and text:
+            calls.write("user" if role == "user" else "agent", text=text, who=convo.floor_name if role == "user" else None)
+
+    @session.on("function_tools_executed")
+    def _tools(ev) -> None:
+        for call in getattr(ev, "function_calls", []) or []:
+            calls.write("tool", name=getattr(call, "name", ""), args=getattr(call, "arguments", ""))
 
     await session.start(
         agent=agent,
@@ -558,7 +623,8 @@ async def entrypoint(ctx: JobContext) -> None:
         return "ok"
 
     async def quiet(data: rtc.RpcInvocationData) -> str:
-        convo.quiet = json.loads(data.payload or "{}").get("on", not convo.quiet)
+        convo.quiet = desk.quiet = json.loads(data.payload or "{}").get("on", not convo.quiet)
+        calls.write("quiet", on=convo.quiet, by="button")
         return json.dumps({"quiet": convo.quiet})
 
     lp = ctx.room.local_participant
@@ -566,7 +632,9 @@ async def entrypoint(ctx: JobContext) -> None:
     lp.register_rpc_method("parley.interrupt", interrupt)
     lp.register_rpc_method("parley.quiet", quiet)
 
-    announcer = Announcer(session, api, jev, convo, settings.server_url.replace("http", "ws") + "/ws")
+    announcer = Announcer(
+        session, api, jev, convo, settings.server_url.replace("http", "ws") + "/ws", desk, calls
+    )
     tasks = [asyncio.create_task(announcer.listen()), asyncio.create_task(announcer.deliver())]
 
     first = next(iter(ctx.room.remote_participants.values()), None)
@@ -589,6 +657,7 @@ async def entrypoint(ctx: JobContext) -> None:
     async def recap() -> None:
         for t in tasks:
             t.cancel()
+        calls.write("news.held", count=len(desk.queue), keys=[n.key for n in desk.held()])
         try:
             sessions = await api.get("/api/sessions")
         except Exception:  # noqa: BLE001

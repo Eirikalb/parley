@@ -255,7 +255,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("doctor", help="check your setup")
     sub.add_parser("agent", help="run only the voice agent worker")
+    calls = sub.add_parser("calls", help="print the latest call: what was said, and the news said, held or dropped")
+    calls.add_argument("file", nargs="?", help="a call log; default: the latest in ~/.parley/calls")
     args = p.parse_args(argv)
+    if args.cmd == "calls":
+        from pathlib import Path
+
+        from .agent.calllog import latest, render
+
+        path = Path(args.file) if args.file else latest()
+        if not path or not path.exists():
+            print("No calls logged yet.")
+            return 1
+        print(f"{path}\n")
+        print(render(path))
+        return 0
     if args.cmd == "agent":
         from .agent.worker import main as agent_main
 
