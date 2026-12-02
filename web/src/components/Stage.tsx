@@ -1,11 +1,12 @@
-import { ArrowUp, Check, FileDiff, MonitorUp, Octagon, ScrollText, ShieldAlert, Terminal, X } from "lucide-react";
+import { ArrowUp, Check, FileDiff, GitPullRequest, MonitorUp, Octagon, ScrollText, ShieldAlert, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { ago, md } from "../lib/format";
+import { ago } from "../lib/format";
 import { useStore } from "../lib/store";
-import type { Attachment, Decision, Session, SessionEvent } from "../types";
+import type { Decision, Session } from "../types";
 import { ArtifactView } from "./ArtifactView";
-import { AttachButtons, AttachmentChip, AttachmentTray, ShareScreenButton, useAttachments, useDrafts } from "./Attach";
+import { AttachButtons, AttachmentTray, ShareScreenButton, useAttachments, useDrafts } from "./Attach";
+import { EventRow } from "./EventRow";
 import { DecisionCard } from "./Feed";
 import { Empty, shownStatus, SourceIcon, StatusPill, Verified } from "./ui";
 
@@ -84,6 +85,11 @@ function StageHeader({ s }: { s: Session }) {
         <button className="btn btn-ghost btn-sm" onClick={() => show("diff")} disabled={busy === "diff"} title="Show uncommitted changes to everyone on the call">
           <FileDiff size={14} /> Diff
         </button>
+        {isHost && s.source === "claude-code" && (
+          <button className="btn btn-ghost btn-sm" onClick={() => show("pr")} disabled={busy === "pr"} title="Show this branch's pull request to everyone on the call">
+            <GitPullRequest size={14} /> {busy === "pr" ? "Loading…" : "Pull request"}
+          </button>
+        )}
         <button className="btn btn-ghost btn-sm" onClick={() => show("transcript")} disabled={busy === "transcript"}>
           <ScrollText size={14} /> Transcript
         </button>
@@ -153,13 +159,6 @@ function ApprovalCard({ s }: { s: Session }) {
   );
 }
 
-const KIND_LABEL: Partial<Record<SessionEvent["kind"], string>> = {
-  assistant: "Agent",
-  result: "Result",
-  error: "Error",
-  approval: "Approval",
-};
-
 function LiveView({ s }: { s: Session }) {
   const events = useStore((st) => st.events[s.id]);
   const end = useRef<HTMLDivElement>(null);
@@ -195,38 +194,6 @@ function LiveView({ s }: { s: Session }) {
         </div>
       )}
       <div ref={end} />
-    </div>
-  );
-}
-
-function EventRow({ e }: { e: SessionEvent }) {
-  if (e.kind === "tool")
-    return (
-      <div className="ev ev-tool">
-        <Terminal size={12} />
-        <span className="mono">{e.text}</span>
-      </div>
-    );
-  if (e.kind === "note")
-    return <div className="ev ev-note">{e.text}</div>;
-  if (e.kind === "user")
-    return (
-      <div className="ev ev-user">
-        <div className="ev-who">{e.by && !e.by.startsWith("parley") ? e.by : "You"}</div>
-        {Array.isArray(e.data?.attachments) && (
-          <div className="att-tray">
-            {(e.data.attachments as Attachment[]).map((a) => (
-              <AttachmentChip key={a.id} a={a} />
-            ))}
-          </div>
-        )}
-        {e.text && <div className="ev-bubble">{e.text}</div>}
-      </div>
-    );
-  return (
-    <div className={`ev ev-${e.kind}`}>
-      <div className="ev-who">{KIND_LABEL[e.kind] ?? e.kind}</div>
-      <div className="ev-body md" dangerouslySetInnerHTML={{ __html: md(e.text) }} />
     </div>
   );
 }

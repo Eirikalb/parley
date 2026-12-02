@@ -19,6 +19,7 @@ from ..config import Settings
 from ..jev.client import JevClient
 from ..jev.decisions import triage
 from ..media import Attachment, MediaError, MediaStore, content_for
+from ..pulls import pr_artifact
 from ..screen import ScreenShare, screen_server
 from ..server.hub import Hub
 from . import claude_code
@@ -245,7 +246,9 @@ class SessionManager:
             )
         return ok
 
-    async def show(self, kind: str, sid: str | None, by: str, path: str | None = None) -> Artifact:
+    async def show(
+        self, kind: str, sid: str | None, by: str, path: str | None = None, number: int | None = None
+    ) -> Artifact:
         s = self._require(sid) if sid else None
         if kind == "diff" and s and s.source == "demo":
             art = Artifact(
@@ -259,6 +262,8 @@ class SessionManager:
             art = await diff_artifact(s)
         elif kind == "file" and s and path:
             art = file_artifact(s, path)
+        elif kind == "pr" and s:
+            art = await pr_artifact(s, number)
         elif kind == "transcript" and s:
             art = transcript_artifact(s, self.recent_events(s.id))
         elif s:

@@ -319,20 +319,21 @@ class ParleyAgent(Agent):
 
     @function_tool()
     async def show_on_screen(
-        self, context: RunContext, session: str, what: str = "diff", path: str = ""
+        self, context: RunContext, session: str, what: str = "diff", path: str = "", number: int = 0
     ) -> str:
         """Put something on everyone's screen instead of reading it aloud.
 
         Args:
             session: The session's id, or a few words of its title, or its repository name.
-            what: One of: diff (uncommitted changes), message (the agent's last message), transcript (recent activity), file.
-            path: For what=file, the path relative to the repository root.
+            what: One of: diff (uncommitted changes), message (the agent's last message), transcript (recent activity), file, pr (a pull request, with its checks, reviews and files).
+            path: For what=file, the path relative to the repository root. Images, video, audio and PDFs work too.
+            number: For what=pr, the pull request's number. Leave 0 for the one of the session's current branch.
         """
         try:
             data = await self._session(session)
             art = await self.api.post(
                 "/api/artifacts",
-                {"kind": what, "session_id": data["session"]["id"], "path": path or None, "by": "parley"},
+                {"kind": what, "session_id": data["session"]["id"], "path": path or None, "number": number or None, "by": "parley"},
             )
         except Exception as e:
             return f"Could not show it: {e}"
@@ -407,6 +408,7 @@ class Announcer:
                 instructions=(
                     "A background coding session just changed. Tell the human in one or two short sentences, "
                     "with your recommendation if one is obvious, then stop. Don't announce it as an update; just say it. "
+                    "Ask at most one question, and none if they haven't answered your last one yet. "
                     f"What happened: {a['summary']}"
                 )
             )
@@ -515,8 +517,10 @@ async def entrypoint(ctx: JobContext) -> None:
         brief = "The Parley server isn't answering."
     session.generate_reply(
         instructions=(
-            f"Greet {convo.floor_name} in one short sentence. Then brief them: say how many sessions need them and which, "
-            f"in one or two sentences, with your recommendation. Use these exact counts:\n{brief}"
+            f"Greet {convo.floor_name} in one short sentence. Then start briefing them: say how many sessions "
+            "need them, walk through only the most urgent one in order (what it was doing, what happened, what it needs, "
+            "your recommendation; call session_details for it first), ask one question about it and stop. Take up the next only after they answer. "
+            f"If none need them, say so and ask nothing. Use these exact counts:\n{brief}"
         )
     )
 

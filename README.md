@@ -17,7 +17,7 @@ The first run builds the web app and opens it in your browser. Paste a Gemini ke
 ## What it does
 
 - **Finds your sessions.** It reads the transcripts Claude Code already writes to `~/.claude/projects`, so sessions you started in a terminal show up without any setup. Each one gets a status read from the transcript (working, needs you, idle, stalled), never guessed from the prose.
-- **Briefs you, then gets out of the way.** It leads with what needs you and what it would do: *"Two things need you. The auth session wants to delete the build folder; I'd approve it."* While sessions work, it stays quiet. When one finishes, gets stuck or asks for permission, it tells you at the next natural pause, not mid-sentence.
+- **Briefs you, then gets out of the way.** It leads with what needs you, one item at a time: the context in order, what it would do, then one question. *"Two things need you. First, the auth session. Its build is picking up stale files, so it wants to delete the build folder; I'd approve it. Should I?"* It waits for your answer before the next one. While sessions work, it stays quiet. When one finishes, gets stuck or asks for permission, it tells you at the next natural pause, not mid-sentence.
 - **Relays and steers.** Say *"tell the flaky test session to stub Stripe"*. Parley forwards it to that session, resuming it through the Claude Agent SDK if you started it elsewhere, and confirms which session got what.
 - **Approvals by voice, done carefully.** When a session wants to run a command, Parley says what it does in plain words and waits for an explicit yes. Silence is never a yes. You can also click Approve.
 - **Doesn't take "done" on faith.** A session saying it's done is a claim. Parley checks the transcript for evidence (tests that passed, a build that ran) and says *verified* or *it says it's done, but I see no evidence it checked*.
@@ -84,12 +84,14 @@ flowchart LR
 
 | Say | What happens |
 |---|---|
-| "What needs me?" | A brief, most urgent first, with recommendations |
+| "What needs me?" | A brief, most urgent first, one question at a time, with recommendations |
 | "What's the auth session doing?" | Its last message, tool call and status, summarised |
 | "Approve it." | Parley describes the command in plain words and waits for your yes |
 | "Tell the flaky test one to stub Stripe in e2e." | Checked, then forwarded, then confirmed |
 | "Start a session in acme-web to add rate limiting to the login route." | A new Claude Code session in that repository |
 | "Show me the diff." | Uncommitted changes on everyone's screen |
+| "Show me the pull request." | Description, checks, reviews and files, with review threads on their lines (uses the host's `gh`) |
+| "Put up the README." / "Show the screenshot." | Rendered Markdown, highlighted code, images, video, audio or PDF |
 | "Stop the pricing session." | Interrupts it |
 | "Quiet for a bit." | Holds routine news; approvals and blockers still come through |
 

@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .. import __version__
+from ..artifacts import asset_file
 from ..config import REPO_ROOT, load_settings, save_user_keys
 from ..jev.client import JevClient
 from ..jev.decisions import assess_instruction
@@ -69,6 +70,7 @@ class ShowBody(BaseModel):
     kind: str
     session_id: str | None = None
     path: str | None = None
+    number: int | None = Field(default=None, ge=1)
     by: str = "parley"
 
 
@@ -268,10 +270,10 @@ def create_app() -> FastAPI:
 
     @app.post("/api/artifacts")
     async def show(body: ShowBody, request: Request):
-        if body.kind == "file":
-            require_host(request)  # guests see what's shown, but can't pull arbitrary files
+        if body.kind in ("file", "pr"):
+            require_host(request)  # guests see what's shown, but can't pull arbitrary files or pull requests
         try:
-            art = await manager.show(body.kind, body.session_id, body.by, body.path)
+            art = await manager.show(body.kind, body.session_id, body.by, body.path, body.number)
         except (KeyError, ValueError) as e:
             raise HTTPException(400, str(e)) from e
         return art.model_dump(mode="json")
@@ -337,6 +339,18 @@ def create_app() -> FastAPI:
         if share_id == manager.screen.share_id:  # not a share that has since replaced it
             await manager.stop_screen()
         return {"ok": True}
+
+    @app.get("/api/artifacts/{aid}/assets/{index}")
+    async def asset(aid: str, index: int):
+        art = next((a for a in manager.artifacts if a.id == aid), None)
+        found = asset_file(art, index) if art else None
+        if not found:
+            raise HTTPException(404, "no such file on screen")
+        path, mime = found
+        headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
+        if mime != "application/pdf":  # browsers won't open a PDF in a sandbox
+            headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; sandbox"
+        return FileResponse(path, media_type=mime, headers=headers)
 
     @app.post("/api/recaps")
     async def recap(body: RecapBody, request: Request):
