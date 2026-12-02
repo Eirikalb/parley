@@ -242,15 +242,24 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setAudioBlocked(!room.canPlaybackAudio);
   }, [room]);
 
+  // The OS can pause the mic under us (lock screen, a phone call, Siri). Say so, and pick it back up.
+  const watchMic = useCallback((mst: MediaStreamTrack | undefined) => {
+    if (!mst) return;
+    mst.addEventListener("mute", () => setMicPaused(true));
+    mst.addEventListener("unmute", () => setMicPaused(false));
+    mst.addEventListener("ended", () => setMicPaused(true));
+  }, []);
+
   const restartMic = useCallback(async () => {
     const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
     try {
       await pub?.audioTrack?.restartTrack(MIC_OPTIONS);
+      watchMic(pub?.audioTrack?.mediaStreamTrack); // a new track underneath: watch it too
       setMicPaused(false);
     } catch (e) {
       setMicError(micProblem(e));
     }
-  }, [room]);
+  }, [room, watchMic]);
 
   const setKeepAwake = useCallback((on: boolean) => {
     localStorage.setItem("parley.awake", on ? "on" : "off");
@@ -302,13 +311,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const onReconnecting = () => setLink("reconnecting");
     const onReconnected = () => setLink("back");
     const onPlayback = () => setAudioBlocked(!room.canPlaybackAudio);
-    // The OS can pause the mic under us (lock screen, a phone call, Siri). Say so, and pick it back up.
     const onPublished = (pub: LocalTrackPublication) => {
-      const mst = pub.source === Track.Source.Microphone ? pub.track?.mediaStreamTrack : undefined;
-      if (!mst) return;
-      mst.addEventListener("mute", () => setMicPaused(true));
-      mst.addEventListener("unmute", () => setMicPaused(false));
-      mst.addEventListener("ended", () => setMicPaused(true));
+      if (pub.source === Track.Source.Microphone) watchMic(pub.track?.mediaStreamTrack);
     };
     room.on(RoomEvent.ParticipantConnected, onJoin);
     room.on(RoomEvent.Disconnected, onDisc);
@@ -326,7 +330,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       room.off(RoomEvent.AudioPlaybackStatusChanged, onPlayback);
       room.off(RoomEvent.LocalTrackPublished, onPublished);
     };
-  }, [room, takeFloor]);
+  }, [room, takeFloor, watchMic]);
 
   // "Back" is news for a moment, then it's just a call again.
   useEffect(() => {
