@@ -1,6 +1,6 @@
-import { Terminal } from "lucide-react";
-import { memo, useState } from "react";
+import { memo } from "react";
 import type { SessionEvent } from "../types";
+import { ToolRow } from "./ToolRow";
 import { Markdown } from "./viewer/Markdown";
 
 const KIND_LABEL: Partial<Record<SessionEvent["kind"], string>> = {
@@ -10,15 +10,8 @@ const KIND_LABEL: Partial<Record<SessionEvent["kind"], string>> = {
   approval: "Approval",
 };
 
-export const EventRow = memo(function EventRow({ e }: { e: SessionEvent }) {
-  const [open, setOpen] = useState(false);
-  if (e.kind === "tool")
-    return (
-      <button className={`ev ev-tool${open ? " open" : ""}`} aria-expanded={open} title={open ? undefined : e.text} onClick={() => setOpen(!open)}>
-        <Terminal size={12} />
-        <span className="mono">{e.text}</span>
-      </button>
-    );
+export const EventRow = memo(function EventRow({ e, sid }: { e: SessionEvent; sid?: string }) {
+  if (e.kind === "tool") return <ToolRow text={e.text} data={e.data ?? {}} sid={sid} />;
   if (e.kind === "note") return <div className="ev ev-note">{e.text}</div>;
   if (e.kind === "user")
     return (

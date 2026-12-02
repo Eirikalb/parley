@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import Approval, Session, SessionEvent, Status, new_id, now_ms
+from .tools import finish, tool_event
 
 log = logging.getLogger("parley.claude")
 
@@ -112,6 +113,7 @@ def parse_lines(session_id: str, lines: list[str], info: TranscriptInfo | None =
     """Fold transcript lines into a TranscriptInfo. Unknown line types are ignored."""
     info = info or TranscriptInfo(session_id=session_id)
     pending: dict[str, str] = {}
+    calls: dict[str, SessionEvent] = {}
     for raw in lines:
         raw = raw.strip()
         if not raw:
@@ -155,11 +157,13 @@ def parse_lines(session_id: str, lines: list[str], info: TranscriptInfo | None =
                 pending[b.get("id", "")] = summary
                 info.last_tool = summary
                 info.last_kind = "assistant"
-                info.events.append(
-                    SessionEvent(session_id=session_id, kind="tool", text=summary, ts=ts or now_ms())
-                )
+                ev = tool_event(session_id, b.get("id", ""), b.get("name", "tool"), b.get("input"), summary, ts)
+                calls[b.get("id", "")] = ev
+                info.events.append(ev)
             elif t == "user" and bt == "tool_result":
                 pending.pop(b.get("tool_use_id", ""), None)
+                if ev := calls.get(b.get("tool_use_id", "")):
+                    finish(ev, bool(b.get("is_error")), ts)
                 info.last_kind = "tool_result"
             elif t == "user" and bt == "text":
                 text = clean_prompt(b.get("text", ""))
@@ -169,11 +173,18 @@ def parse_lines(session_id: str, lines: list[str], info: TranscriptInfo | None =
                 info.first_prompt = info.first_prompt or text
                 info.last_kind = "user"
                 info.turns += 1
+                meta = bool(d.get("isMeta") or d.get("isCompactSummary"))  # the harness, not a person
                 info.events.append(
-                    SessionEvent(session_id=session_id, kind="user", text=text, ts=ts or now_ms())
+                    SessionEvent(
+                        session_id=session_id,
+                        kind="user",
+                        text=text,
+                        ts=ts or now_ms(),
+                        data={"meta": True} if meta else {},
+                    )
                 )
     info.pending_tool = next(reversed(pending.values()), "") if pending else ""
-    info.events = info.events[-60:]
+    info.events = info.events[-200:]
     info.title = info.custom_title or info.ai_title or info.title
     return info
 
@@ -311,6 +322,7 @@ class ManagedRun:
         self.tools = tools or []  # Parley's own tools for this session, served as MCP server "parley"
         self.brief = brief  # appended to Claude Code's system prompt
         self.claude_session_id: str | None = resume
+        self.calls: dict[str, SessionEvent] = {}  # tool calls without a result yet
         self.client = None
         self.reader: asyncio.Task | None = None
         self.pending: dict[str, tuple[Approval, asyncio.Future]] = {}
@@ -446,6 +458,8 @@ class ManagedRun:
                     if sid:
                         self.claude_session_id = sid
                         await self.update(self.parley_id, {"claude_session_id": sid})
+                elif getattr(msg, "parent_tool_use_id", None):
+                    continue  # a subagent's own steps; the chat nests them under its Agent row
                 elif isinstance(msg, AssistantMessage):
                     for b in msg.content:
                         if isinstance(b, TextBlock) and b.text.strip():
@@ -459,18 +473,21 @@ class ManagedRun:
                             if not self.pending:
                                 fields |= {"status": Status.WORKING, "status_reason": summary}
                             await self.update(self.parley_id, fields)
-                            await self.emit(
-                                SessionEvent(session_id=self.parley_id, kind="tool", text=summary)
-                            )
+                            ev = tool_event(self.parley_id, b.id, b.name, b.input, summary)
+                            self.calls[b.id] = ev
+                            await self.emit(ev)
                 elif isinstance(msg, UserMessage):
                     for b in msg.content if isinstance(msg.content, list) else []:
+                        if isinstance(b, ToolResultBlock) and (ev := self.calls.pop(b.tool_use_id, None)):
+                            finish(ev, bool(b.is_error))
+                            await self.emit(ev)
                         if isinstance(b, ToolResultBlock) and b.is_error:
                             await self.emit(
                                 SessionEvent(
                                     session_id=self.parley_id,
                                     kind="tool_result",
                                     text=str(b.content)[:600],
-                                    data={"error": True},
+                                    data={"error": True, "tool_id": b.tool_use_id},
                                 )
                             )
                 elif isinstance(msg, ResultMessage):

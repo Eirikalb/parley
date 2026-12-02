@@ -1,5 +1,13 @@
 import type { Artifact, Config, Decision, Session, SessionEvent, Workspace } from "../types";
 
+export interface ToolDetail {
+  input: Record<string, string>;
+  /** null while it runs */
+  output: string | null;
+  error: boolean;
+  steps: Record<string, unknown>[];
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -25,6 +33,7 @@ export const api = {
   token: (name: string, room: string) => post<{ token: string; identity: string; room: string }>("/api/token", { name, room }),
   summon: (room: string) => post<{ agent: string }>("/api/agent/summon", { name: "summon", room }),
   session: (id: string) => req<{ session: Session; events: SessionEvent[] }>(`/api/sessions/${encodeURIComponent(id)}`),
+  tool: (id: string, tool: string) => req<ToolDetail>(`/api/sessions/${encodeURIComponent(id)}/tools/${encodeURIComponent(tool)}`),
   send: (id: string, text: string, by: string, check = true) =>
     post<{ forwarded: boolean; stance?: string; decision?: Decision }>(`/api/sessions/${encodeURIComponent(id)}/message`, {
       text,

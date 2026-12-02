@@ -1,12 +1,13 @@
-import { ArrowUp, Check, FileDiff, GitPullRequest, MonitorUp, Octagon, ScrollText, ShieldAlert, Terminal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Check, FileDiff, GitPullRequest, MonitorUp, Octagon, ScrollText, ShieldAlert, Terminal, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { ago } from "../lib/format";
 import { useStore } from "../lib/store";
+import { turns } from "../lib/turns";
 import type { Decision, Session } from "../types";
 import { ArtifactView } from "./ArtifactView";
-import { EventRow } from "./EventRow";
 import { DecisionCard } from "./Feed";
+import { Elapsed, TurnView } from "./TurnView";
 import { Deliverable, Empty, shownStatus, SourceIcon, StatusPill, Verified } from "./ui";
 
 export function Stage() {
@@ -47,7 +48,7 @@ export function Stage() {
         <FollowToggle />
       </div>
       {s.pending_approval && <ApprovalCard s={s} />}
-      {tab === "live" ? <LiveView s={s} /> : <ArtifactView artifact={artifact} />}
+      {tab === "live" ? <LiveView key={s.id} s={s} /> : <ArtifactView artifact={artifact} />}
       {tab === "live" && <Composer s={s} />}
     </main>
   );
@@ -166,7 +167,11 @@ function LiveView({ s }: { s: Session }) {
 
   useEffect(() => {
     if (stick) end.current?.scrollIntoView({ block: "end" });
-  }, [events?.length, stick, s.id]);
+  }, [events, stick, s.id]);
+
+  const live = s.status === "working" || s.status === "waiting" || s.status === "stalled";
+  const list = useMemo(() => turns(events ?? [], live), [events, live]);
+  const current = list[list.length - 1];
 
   if (!events) return <div className="live loading">Loading…</div>;
   if (!events.length)
@@ -184,15 +189,21 @@ function LiveView({ s }: { s: Session }) {
         setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 60);
       }}
     >
-      {events.map((e) => (
-        <EventRow key={e.id} e={e} />
+      {list.map((t) => (
+        <TurnView key={t.key} t={t} sid={s.id} />
       ))}
       {s.status === "working" && (
         <div className="ev ev-working">
-          <span className="spinner" /> {s.status_reason || "working"}
+          <span className="spinner" /> <span className="reason">{s.status_reason || "working"}</span>
+          {current?.user && <Elapsed since={current.start} />}
         </div>
       )}
       <div ref={end} />
+      {!stick && (
+        <button className="jump" onClick={() => setStick(true)}>
+          <ArrowDown size={13} /> Latest
+        </button>
+      )}
     </div>
   );
 }
