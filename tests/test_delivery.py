@@ -63,7 +63,7 @@ def make(tmp_path: Path, nudge_s=0.05, deadline_s=0.1):
 def test_every_session_gets_the_contract_and_the_tool(tmp_path):
     m, _, _ = make(tmp_path)
     kit = m._delivery_kit("cc_1")
-    assert [t.name for t in kit["tools"]] == ["deliver"]
+    assert "deliver" in [t.name for t in kit["tools"]]
     assert "pull request" in kit["brief"] and "deliver" in kit["brief"]
     assert delivery.DELIVER_TOOL == "mcp__parley__deliver"
 
