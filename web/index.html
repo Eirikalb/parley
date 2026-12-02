@@ -7,8 +7,8 @@
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <meta name="color-scheme" content="dark light" />
     <title>Parley</title>
-    <!-- Add to Home Screen. The manifest is served by Parley (a paired phone's copy pairs the installed app), so it needs the cookie. -->
-    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <!-- Install / Add to Home Screen. On Android the installed app shares Chrome's cookies, so a paired phone stays paired. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />

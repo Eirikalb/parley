@@ -54,8 +54,8 @@ export function Unpaired() {
         </p>
         {homeScreen && (
           <p className="fine">
-            Opened from the Home Screen? It keeps its own sign-in, apart from the browser. Pair in the browser first, then remove this icon
-            and add Parley to the Home Screen again from there.
+            Opened from the home screen? Pair in the browser first (scan the code with the camera); the installed app uses the same
+            sign-in.
           </p>
         )}
       </div>

@@ -1,8 +1,12 @@
 """Reaching Parley from a phone: tunnelled requests get nothing until the device is paired."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+
+from parley.config import REPO_ROOT
 
 TUNNEL = {"x-forwarded-for": "203.0.113.9", "cf-connecting-ip": "203.0.113.9", "x-forwarded-proto": "https"}
 PUBLIC = "https://quiet-otter.trycloudflare.com"
@@ -132,31 +136,10 @@ def test_forwarding_headers_mark_a_request_relayed_whatever_the_peer(app):
         assert c.get("/api/config").status_code == 401
 
 
-def test_a_home_screen_app_pairs_itself_from_a_paired_phones_manifest(app):
-    with local(app) as host, tunnel(app) as phone:
-        # Unpaired, the manifest starts at the page that asks you to pair.
-        assert phone.get("/manifest.webmanifest").json()["start_url"] == "/"
-        phone.get(f"/api/pair/{host.post('/api/pair', json={}).json()['code']}")
-        m = phone.get("/manifest.webmanifest")
-        assert m.headers["cache-control"] == "no-store, private"
-        start = m.json()["start_url"]
-        assert start.startswith("/api/pair/install/")
-
-        # The Home Screen app has its own, empty cookie jar.
-        home_screen = tunnel(app)
-        assert home_screen.get("/api/config").status_code == 401
-        r = home_screen.get(start, follow_redirects=False)
-        assert r.status_code == 303 and r.headers["location"] == "/"
-        assert home_screen.get("/api/config").json()["is_host"] is True
-        assert [d["name"] for d in host.get("/api/devices").json()] == ["device", "device (Home Screen)"]
-
-        # Unpairing ends it, install links included.
-        host.post("/api/devices/forget", json={})
-        again = tunnel(app)
-        assert again.get(start, follow_redirects=False).headers["location"] == "/?pair=expired"
-        assert again.get("/api/config").status_code == 401
-
-
-def test_the_host_machine_gets_a_plain_manifest(app):
-    with local(app) as host:
-        assert host.get("/manifest.webmanifest").json()["start_url"] == "/"
+def test_the_app_manifest_is_static_and_carries_no_secrets():
+    # Installing on Android sends the manifest to Google's WebAPK service, so it is one public file.
+    m = json.loads((REPO_ROOT / "web" / "public" / "manifest.webmanifest").read_text())
+    assert m["start_url"] == "/" and m["id"] == "/" and m["display"] == "standalone"
+    assert {i["sizes"] for i in m["icons"]} >= {"192x192", "512x512"}
+    for icon in m["icons"]:
+        assert (REPO_ROOT / "web" / "public" / icon["src"].lstrip("/")).is_file()

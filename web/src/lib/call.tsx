@@ -92,7 +92,9 @@ function micProblem(e: unknown): string {
  * that hung up when they looked at something else.
  */
 export function CallProvider({ children }: { children: ReactNode }) {
-  const room = useMemo(() => new Room({ adaptiveStream: true, dynacast: true }), []);
+  // Not LiveKit's own disconnect-on-leave: it hangs up on `beforeunload`, before you get to answer
+  // "Leave site?" (Android's back button). We hang up on `pagehide`, when the page is really going.
+  const room = useMemo(() => new Room({ adaptiveStream: true, dynacast: true, disconnectOnPageLeave: false }), []);
   const [state, setState] = useState<CallState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
@@ -363,6 +365,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("pageshow", resume);
     };
   }, [room, connect]);
+
+  // Android's back button on the list, a reload, or closing the tab would end the call: ask first.
+  useEffect(() => {
+    if (state !== "connected" && link !== "rejoining") return;
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = ""; // older Chrome needs this to show the prompt
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [state, link]);
+  useEffect(() => {
+    const gone = () => {
+      wantCall.current = false;
+      clearTimeout(retry.current.timer);
+      void room.disconnect();
+    };
+    window.addEventListener("pagehide", gone);
+    return () => window.removeEventListener("pagehide", gone);
+  }, [room]);
 
   // Keep the screen on while on a call, so it doesn't lock (and pause the mic) mid-sentence.
   useEffect(() => {

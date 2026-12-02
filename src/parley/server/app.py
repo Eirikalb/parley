@@ -174,13 +174,6 @@ def create_app() -> FastAPI:
             "qr_svg": _qr_svg(url) if url else "",
         }
 
-    @app.get("/api/pair/install/{token}")
-    async def redeem_install(token: str, request: Request):
-        """Where an app added to the Home Screen starts (see Devices.install_link)."""
-        if devices.paired(request):
-            return RedirectResponse("/", status_code=303)
-        return _paired(request, devices.redeem_install(token))
-
     @app.get("/api/pair/{code}")
     async def redeem_pairing(code: str, request: Request):
         if devices.paired(request):  # scanned again on a phone that's already paired
@@ -410,28 +403,6 @@ def create_app() -> FastAPI:
     @app.get("/api/health")
     async def health():
         return {"ok": True, "sessions": len(manager.sessions), "listeners": hub.listeners}
-
-    # ------------------------------------------------------------ add to Home Screen
-    @app.get("/manifest.webmanifest")
-    async def manifest(request: Request):
-        start = devices.install_link(request) if remote.relayed(request) else None
-        body = {
-            "name": "Parley",
-            "short_name": "Parley",
-            "description": "A voice line to your coding agents.",
-            "start_url": start or "/",
-            "scope": "/",
-            "display": "standalone",
-            "background_color": "#0d0e11",
-            "theme_color": "#131519",
-            "icons": [
-                {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
-                {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
-                {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
-            ],
-        }
-        headers = {"Cache-Control": "no-store, private"}
-        return JSONResponse(body, media_type="application/manifest+json", headers=headers)
 
     # ------------------------------------------------------------ live events
     @app.websocket("/ws")
