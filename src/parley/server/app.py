@@ -30,6 +30,7 @@ from ..media import MAX_UPLOAD, MediaError
 from ..screen import MAX_FRAME_BYTES, check_frame
 from ..sessions.manager import SessionManager
 from ..sessions.models import Decision
+from ..workspaces import create_workspace, list_branches
 from .hub import Hub
 
 log = logging.getLogger("parley.server")
@@ -58,6 +59,15 @@ class ScreenBody(BaseModel):
     share_id: str = Field(min_length=8)
     session_ids: list[str]
     by: str = "you"
+
+
+class WorkspaceBody(BaseModel):
+    cwd: str  # anywhere in the repository
+    base: str = ""  # the branch to start from; empty = the repository's default branch
+    name: str = ""
+    prompt: str = ""  # with a task, a session starts in the new workspace
+    by: str = "you"
+    attachments: list[str] = Field(default_factory=list)
 
 
 class ApprovalBody(BaseModel):
@@ -223,6 +233,28 @@ def create_app() -> FastAPI:
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return s.model_dump(mode="json")
+
+    @app.get("/api/branches")
+    async def branches(cwd: str, request: Request):
+        require_host(request)  # any path on this machine can be asked about
+        try:
+            return await list_branches(cwd)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/workspaces")
+    async def new_workspace(body: WorkspaceBody, request: Request):
+        require_host(request)
+        task = body.prompt.strip()
+        try:
+            files = manager.media.get(body.attachments)  # before a workspace exists to clean up
+            ws = await create_workspace(body.cwd, body.base, body.name, task)
+            s = await manager.start_session(ws.path, task, body.by, attachments=files, branch=ws.branch) if task else None
+        except (ValueError, OSError) as e:
+            raise HTTPException(400, str(e)) from e
+        if s and ws.note:
+            await manager.note(s.id, ws.note)
+        return {"workspace": ws.model_dump(), "session": s.model_dump(mode="json") if s else None}
 
     @app.post("/api/sessions/{sid}/message")
     async def send(sid: str, body: SendBody, request: Request):
