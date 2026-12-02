@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useCall } from "../../lib/call";
 import { useStore } from "../../lib/store";
 import { Logo } from "../Header";
 import { Lightbox } from "../viewer/Lightbox";
@@ -16,6 +17,7 @@ import "./phone.css";
 export function PhoneApp() {
   const view = useNav((n) => n.view);
   useFollowTheCall();
+  const backWarning = useBackGuard();
   return (
     <div className="phone">
       <PhoneTop />
@@ -24,6 +26,11 @@ export function PhoneApp() {
         {view.kind === "session" && <Thread id={view.id} />}
         {view.kind === "screen" && <ScreenView />}
       </div>
+      {backWarning && (
+        <div className="phone-toast" role="alert">
+          You're on a call. Press back again to leave, or tap End.
+        </div>
+      )}
       <CallBar />
       <Lightbox />
     </div>
@@ -48,6 +55,41 @@ function PhoneTop() {
       </span>
     </header>
   );
+}
+
+/**
+ * Android's back button on the list would leave Parley, and when the camera opened the tab,
+ * Chrome closes it: the call ends. During a call, one extra step sits under the list. The first
+ * back only warns; a second one within three seconds leaves.
+ */
+function useBackGuard() {
+  const call = useCall();
+  const onCall = call.state === "connected" || call.link === "rejoining";
+  const [warn, setWarn] = useState(false);
+  useEffect(() => {
+    if (!onCall) return;
+    const guard = () => {
+      if (!history.state?.parley) history.pushState({ parley: { kind: "home" }, guard: true }, "");
+    };
+    guard();
+    let timer: number | undefined;
+    const onPop = (e: PopStateEvent) => {
+      if (e.state?.parley) return; // still inside Parley: a session back to the list
+      setWarn(true);
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setWarn(false);
+        guard();
+      }, 3000);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      clearTimeout(timer);
+      setWarn(false);
+    };
+  }, [onCall]);
+  return warn;
 }
 
 /** When Parley (or anyone) puts something on screen and "follow" is on, go to it. */

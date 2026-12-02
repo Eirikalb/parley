@@ -126,7 +126,7 @@ function Live() {
           <SoundToggle />
           {"wakeLock" in navigator && (
             <button className={`more-row${call.keepAwake ? " on" : ""}`} onClick={() => call.setKeepAwake(!call.keepAwake)}>
-              <Sun size={18} /> {call.keepAwake ? "Screen stays on during calls" : "Keep the screen on"}
+              <Sun size={18} /> {call.keepAwake ? "Screen stays on during calls" : "Keep the screen on (the call works with it off)"}
             </button>
           )}
           {!iHaveFloor && humans.length > 1 && (

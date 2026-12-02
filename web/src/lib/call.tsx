@@ -13,6 +13,7 @@ import {
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { earcons } from "./earcons";
+import { keepAlive } from "./keepalive";
 import { useStore } from "./store";
 
 type CallState = "idle" | "connecting" | "connected" | "error";
@@ -107,7 +108,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [link, setLink] = useState<CallLink>("ok");
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [micPaused, setMicPaused] = useState(false);
-  const [keepAwake, setKeepAwakeState] = useState(localStorage.getItem("parley.awake") !== "off" && touch);
+  // Off by default: the call carries on with the screen off (see keepalive.ts), and a screen kept on
+  // in a pocket drains the battery and takes stray taps. On for watching diffs during a call.
+  const [keepAwake, setKeepAwakeState] = useState(localStorage.getItem("parley.awake") === "on" && touch);
   const pttRef = useRef(ptt);
   pttRef.current = ptt;
   // You meant to be on the call: set by Start call, cleared only by hanging up.
@@ -223,6 +226,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     // iOS only lets audio start inside the tap itself, so unlock playback before anything awaits.
     void room.startAudio().catch(() => {});
     earcons.unlock();
+    keepAlive.start(); // keeps the call running with the screen off
+
     wantCall.current = true;
     retry.current.attempt = 0;
     setLink("ok");
@@ -232,6 +237,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const leave = useCallback(async () => {
     wantCall.current = false;
     wantMic.current = false;
+    keepAlive.stop();
     clearTimeout(retry.current.timer);
     setLink("ok");
     await room.disconnect();
@@ -305,6 +311,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setMicError(null);
       setMicPaused(false);
       if (wantCall.current && !FINAL.has(reason)) return scheduleRejoin.current();
+      keepAlive.stop();
       wantCall.current = false;
       wantMic.current = false;
       setLink("ok");
@@ -346,6 +353,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const resume = () => {
       if (document.visibilityState !== "visible" || !wantCall.current) return;
+      keepAlive.resume();
       if (room.state === ConnectionState.Disconnected) {
         retry.current.attempt = 0;
         clearTimeout(retry.current.timer);
@@ -410,13 +418,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
     };
   }, [state, keepAwake]);
 
-  // Lock screen and headset controls: the call shows as a call, and its buttons mute or hang up.
+  // Lock screen, notification and headset controls. The call shows as media that's playing.
+  // The keep-alive never stops, so Android always sees "playing" and its button (on the
+  // notification, the lock screen, a headset) always sends pause: pause toggles the mic.
   useEffect(() => {
     const ms = navigator.mediaSession;
     if (!ms) return;
+    const on = state === "connected";
+    const toggle = () => void setMic(!room.localParticipant.isMicrophoneEnabled);
     const handlers: [string, MediaSessionActionHandler | null][] = [
-      ["togglemicrophone", state === "connected" ? () => void setMic(!room.localParticipant.isMicrophoneEnabled) : null],
-      ["hangup", state === "connected" ? () => void leave() : null],
+      ["togglemicrophone", on ? toggle : null],
+      ["play", on ? () => void setMic(true) : null],
+      ["pause", on ? toggle : null],
+      ["stop", on ? () => void leave() : null],
+      ["hangup", on ? () => void leave() : null],
     ];
     for (const [action, fn] of handlers) {
       try {
@@ -425,9 +440,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         /* this browser doesn't know that action */
       }
     }
-    if (state === "connected" && typeof MediaMetadata !== "undefined") {
-      ms.metadata = new MediaMetadata({ title: "On a call with Parley", artist: useStore.getState().room });
-    } else if (state === "idle") ms.metadata = null;
+    if (state === "idle") ms.metadata = null;
   }, [state, room, setMic, leave]);
   useEffect(() => {
     const ms = navigator.mediaSession as (MediaSession & { setMicrophoneActive?: (on: boolean) => void }) | undefined;
@@ -436,7 +449,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     } catch {
       /* not supported */
     }
-  }, [micOn]);
+    if (!ms || state !== "connected" || typeof MediaMetadata === "undefined") return;
+    ms.playbackState = "playing";
+    ms.metadata = new MediaMetadata({
+      title: micOn ? "On a call with Parley" : "On a call with Parley · muted",
+      artist: micOn ? "Pause button mutes" : "Pause button unmutes",
+      artwork: [{ src: "/icon-512.png", sizes: "512x512", type: "image/png" }],
+    });
+  }, [micOn, state]);
 
   // Recover as soon as the mic is allowed in browser settings, without rejoining.
   useEffect(() => {
