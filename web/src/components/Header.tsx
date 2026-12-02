@@ -30,6 +30,7 @@ export function Header() {
   const call = useCall();
   const [copied, setCopied] = useState(false);
   const [pairing, setPairing] = useState(false);
+  const updated = useStore((s) => s.updated);
 
   const invite = async () => {
     const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(room)}`;
@@ -52,6 +53,11 @@ export function Header() {
       {waiting.length > 0 && (
         <button className="chip chip-approval" onClick={() => focus(waiting[0]!.id)} title="Jump to the session waiting for you">
           <ShieldAlert size={13} /> {waiting.length} approval{waiting.length > 1 ? "s" : ""} waiting
+        </button>
+      )}
+      {updated && (
+        <button className="chip chip-jev" onClick={() => location.reload()} title="A newer version of Parley is live">
+          Updated · reload
         </button>
       )}
       <span className="topbar-spacer" />

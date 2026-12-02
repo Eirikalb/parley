@@ -26,6 +26,7 @@ export function PhoneApp() {
         {view.kind === "session" && <Thread id={view.id} />}
         {view.kind === "screen" && <ScreenView />}
       </div>
+      <UpdateBar />
       {backWarning && (
         <div className="phone-toast" role="alert">
           You're on a call. Press back again to leave, or tap End.
@@ -34,6 +35,17 @@ export function PhoneApp() {
       <CallBar />
       <Lightbox />
     </div>
+  );
+}
+
+/** A fix went live while this page was open: offer the new version. */
+export function UpdateBar() {
+  const updated = useStore((s) => s.updated);
+  if (!updated) return null;
+  return (
+    <button className="phone-update" onClick={() => location.reload()}>
+      Parley was updated. <b>Reload</b>
+    </button>
   );
 }
 

@@ -45,6 +45,7 @@ export const api = {
   stop: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/stop`, {}),
   approve: (id: string, approval_id: string, allow: boolean, by: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/approval`, { approval_id, allow, by }),
+  merge: (artifactId: string, by: string) => post<{ merged: boolean; number: number; base: string }>(`/api/artifacts/${encodeURIComponent(artifactId)}/merge`, { by }),
   show: (kind: string, session_id: string, by: string, path?: string) =>
     post<Artifact>("/api/artifacts", { kind, session_id, by, path }),
 };

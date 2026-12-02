@@ -5,6 +5,8 @@ export type StageTab = "live" | "screen";
 
 interface State {
   config: Config | null;
+  /** The server now serves a newer web app than this page is running (a fix went live). */
+  updated: boolean;
   connected: boolean;
   sessions: Record<string, Session>;
   events: Record<string, SessionEvent[]>;
@@ -41,6 +43,7 @@ const params = new URLSearchParams(location.search);
 
 export const useStore = create<State>((set) => ({
   config: null,
+  updated: false,
   connected: false,
   sessions: {},
   events: {},
@@ -56,7 +59,8 @@ export const useStore = create<State>((set) => ({
   name: localStorage.getItem("parley.name") || "",
   room: params.get("room") || localStorage.getItem("parley.room") || "parley",
 
-  setConfig: (config) => set({ config }),
+  setConfig: (config) =>
+    set((st) => ({ config, updated: st.updated || (!!st.config?.build && !!config.build && config.build !== st.config.build) })),
   setConnected: (connected) => set({ connected }),
   snapshot: ({ sessions, decisions, artifacts, recaps }) =>
     set((st) => ({

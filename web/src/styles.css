@@ -421,6 +421,12 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 /* ---------------------------------------------------------------- pull requests */
 .pr-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; color: var(--text-2); margin-bottom: 8px; }
 .pr-meta a { display: inline-flex; align-items: center; gap: 4px; }
+.merge { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 4px 0 12px; }
+.merge-btn { justify-content: center; }
+.merge-ask { flex-basis: 100%; font-weight: 600; }
+.merge-warn { color: var(--amber); font-weight: 600; }
+.merge-actions { display: flex; gap: 8px; }
+.merge-done { color: var(--green); font-weight: 600; }
 .ref { background: var(--panel-3); border-radius: 5px; padding: 1px 6px; overflow-wrap: anywhere; }
 .pr-state, .pr-review { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 99px; font-weight: 600; font-size: 12px; background: var(--panel-3); }
 .pr-open { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }

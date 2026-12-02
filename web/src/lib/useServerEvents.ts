@@ -74,6 +74,7 @@ export function useServerEvents() {
         return;
       }
       const slept = hiddenAt && Date.now() - hiddenAt > 15000;
+      api.config().then(useStore.getState().setConfig).catch(() => {}); // a fix may have gone live meanwhile
       hiddenAt = 0;
       if (ws?.readyState === WebSocket.OPEN && !slept) return;
       clearTimeout(pending);

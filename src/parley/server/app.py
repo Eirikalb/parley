@@ -31,6 +31,7 @@ from ..artifacts import asset_file
 from ..config import HOME_DIR, REPO_ROOT, load_settings, save_user_keys
 from ..jev.client import JevClient
 from ..jev.decisions import assess_instruction
+from ..pulls import GhError, merge_pr
 from ..sessions.manager import SessionManager
 from ..sessions.models import Decision
 from ..workspaces import create_workspace, list_branches
@@ -75,6 +76,10 @@ class ShowBody(BaseModel):
     path: str | None = None
     number: int | None = Field(default=None, ge=1)
     by: str = "parley"
+
+
+class MergeBody(BaseModel):
+    by: str = "you"
 
 
 class TokenBody(BaseModel):
@@ -156,6 +161,7 @@ def create_app() -> FastAPI:
             "is_host": is_host(request),
             "public_url": os.environ.get("PARLEY_PUBLIC_URL", ""),
             "can_pair": remote.direct_local(request),
+            "build": _build_id(),
         }
 
     # ------------------------------------------------------------ pairing a phone
@@ -362,6 +368,27 @@ def create_app() -> FastAPI:
             raise HTTPException(400, str(e)) from e
         return art.model_dump(mode="json")
 
+    @app.post("/api/artifacts/{aid}/merge")
+    async def merge(aid: str, body: MergeBody, request: Request):
+        """Merge the pull request on screen. A person's call: the host taps Merge; the agent can't."""
+        if request.headers.get("x-parley-agent") == AGENT_TOKEN:
+            raise HTTPException(403, "Merging is a person's call. Ask them to tap Merge on the pull request.")
+        require_host(request)
+        art = next((a for a in manager.artifacts if a.id == aid), None)
+        s = manager.find(art.session_id) if art and art.session_id else None
+        if not art or not art.pr or not s:
+            raise HTTPException(404, "That pull request isn't on screen any more. Show it again.")
+        number = int(art.pr["number"])
+        try:
+            base = await merge_pr(s, number)
+        except GhError as e:
+            raise HTTPException(409, str(e)) from e
+        log.info("%s merged #%s into %s", body.by, number, base)
+        await manager.note(s.id, f"{body.by} merged pull request #{number} into {base}.")
+        with contextlib.suppress(Exception):  # the merge happened; a refreshed view is a bonus
+            await manager.show("pr", s.id, body.by, number=number)
+        return {"merged": True, "number": number, "base": base}
+
     @app.get("/api/artifacts/{aid}/assets/{index}")
     async def asset(aid: str, index: int):
         art = next((a for a in manager.artifacts if a.id == aid), None)
@@ -480,6 +507,14 @@ async def _pump(q: asyncio.Queue[str], socket: WebSocket) -> None:
 
 def _slug(name: str) -> str:
     return "".join(c if c.isalnum() else "-" for c in name.lower()).strip("-")[:24] or "guest"
+
+
+def _build_id() -> str:
+    """Changes whenever the web app is rebuilt (a merge with --follow), so open pages can offer to reload."""
+    try:
+        return str((REPO_ROOT / "web" / "dist" / "index.html").stat().st_mtime_ns)
+    except OSError:
+        return ""
 
 
 def _same_origin(request: Request) -> bool:
