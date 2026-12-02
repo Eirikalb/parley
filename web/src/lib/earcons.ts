@@ -33,6 +33,12 @@ function tone(freq: number, start: number, dur: number, gain = 0.06, type: Oscil
 }
 
 export const earcons = {
+  /** Call from inside a tap: iOS only starts an AudioContext there. */
+  unlock: () => {
+    unlocked = true;
+    const a = audio();
+    if (a?.state === "suspended") void a.resume();
+  },
   /** A soft click: a coding agent picked up work. */
   click: () => tone(2200, 0, 0.025, 0.035, "triangle"),
   /** Rising two notes: something finished. */

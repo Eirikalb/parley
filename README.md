@@ -97,6 +97,23 @@ flowchart LR
 | "Stop the pricing session." | Interrupts it |
 | "Quiet for a bit." | Holds routine news; approvals and blockers still come through |
 
+## On your phone
+
+```bash
+brew install cloudflared      # once; no Cloudflare account needed
+uv run parley up --phone
+```
+
+Parley opens a [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/) and prints an https address and a QR code. Scan the code with your phone's camera. That pairs the phone as the host (it can approve and steer), and Parley opens. Later, the **Phone** button at the top of the desktop app, or `parley phone`, makes a new code. The address stays the same while Parley runs, including restarts from `--follow`.
+
+- **Same Wi-Fi:** everything works. Only the page and the call's signalling go through the tunnel. The audio goes straight from the phone to LiveKit on your Mac over the Wi-Fi.
+- **Away from home:** the page works anywhere, but the audio needs a path to LiveKit. Use [LiveKit Cloud](https://cloud.livekit.io) (free tier; set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`), or put the Mac and the phone on the same [Tailscale](https://tailscale.com) network.
+- **Install it** (Chrome on Android: ⋮ menu, then Install app or Add to Home screen) for a full-screen app with its own icon. It shares Chrome's sign-in, so pair in Chrome first. Built and checked for Android; iPhone is untested.
+- **When the line drops** (Wi-Fi to cellular, a lock screen, an app switch, a Parley restart), the call reconnects by itself and says so on screen. Coming back to the page rejoins at once. On Android the call keeps going with the screen off or in another app, so you can talk on a walk with the phone in your pocket. A headset's play/pause button, or the media notification's, mutes and unmutes. To keep the screen on as well, use More. The back button asks before leaving the call. If the phone pauses the microphone, Parley says so and offers to turn it back on.
+- **Your own https address** (a named Cloudflare tunnel, `tailscale serve --bg 7600`, Caddy): set `PARLEY_PUBLIC_URL` to it and start Parley with `--phone`. The same pairing rules apply.
+
+What the tunnel exposes: the address is public, but behind it there is only the web app's static code. Every API call, the live updates and the call's signalling answer `401` until the device is paired. A pairing link works once, for 10 minutes. A paired device keeps an HttpOnly cookie, and `parley phone --forget` unpairs every device. Requests that come through a tunnel or proxy never count as local, whatever address they appear to come from.
+
 ## Collaboration and safety
 
 `uv run parley up --share` binds to your network and prints a link. Anyone who opens it joins the same LiveKit room. They hear Parley, see the same sessions and screen, and can take the floor to talk to it.
@@ -118,6 +135,8 @@ Keys pasted into the browser go to `~/.parley/.env`, never into the repository. 
 | `PARLEY_STANCE` | `direct` | `gentle`, `direct` or `devils-advocate` |
 | `PARLEY_SILENCE_MS` | `900` | How long a pause ends your turn. Longer means fewer cut-offs while you think |
 | `PARLEY_DELIVER_S` | `300` | Every request ends in a pull request or a file to review, on screen, within this many seconds. The session is told to wrap up a minute before |
+| `PARLEY_PHONE` | | `1` is the same as `parley up --phone`. In `~/.parley/.env`, a copy running with `--follow` turns it on at its next restart |
+| `PARLEY_PUBLIC_URL` | | An https address of your own in front of Parley, used for phone pairing instead of a quick tunnel |
 | `PARLEY_FOLLOW` | | A branch to follow, e.g. `origin/main`: whatever merges there goes live within a minute (same as `parley up --follow`) |
 | `PARLEY_PERMISSION_MODE` | `default` | `default` (ask for edits and commands), `acceptEdits`, `bypassPermissions` |
 | `LIVEKIT_URL` / `_API_KEY` / `_API_SECRET` | local dev server | LiveKit Cloud works too |

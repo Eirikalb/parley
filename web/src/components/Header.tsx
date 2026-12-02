@@ -1,8 +1,9 @@
-import { Check, Link2, ShieldAlert, Users } from "lucide-react";
+import { Check, Link2, ShieldAlert, Smartphone, Users } from "lucide-react";
 import { useState } from "react";
-import { useCall } from "../lib/call";
+import { reloadForUpdate, useCall } from "../lib/call";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../lib/store";
+import { PhonePair } from "./PhonePair";
 
 export function Logo() {
   return (
@@ -28,6 +29,8 @@ export function Header() {
   const name = useStore((s) => s.name);
   const call = useCall();
   const [copied, setCopied] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const updated = useStore((s) => s.updated);
 
   const invite = async () => {
     const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(room)}`;
@@ -52,6 +55,11 @@ export function Header() {
           <ShieldAlert size={13} /> {waiting.length} approval{waiting.length > 1 ? "s" : ""} waiting
         </button>
       )}
+      {updated && (
+        <button className="chip chip-jev" onClick={reloadForUpdate} title="A newer version of Parley is live">
+          Updated · reload
+        </button>
+      )}
       <span className="topbar-spacer" />
       <span className={`conn${connected ? " ok" : ""}`} title={connected ? "Live updates connected" : "Reconnecting to the Parley server"}>
         <span className="conn-dot" /> {connected ? "live" : "reconnecting"}
@@ -66,6 +74,12 @@ export function Header() {
       >
         {copied ? <Check size={14} /> : <Link2 size={14} />} {copied ? "Copied" : "Invite"}
       </button>
+      {config?.can_pair && config.public_url && (
+        <button className="btn btn-ghost btn-sm" onClick={() => setPairing(true)} title="Open Parley on your phone, as the host">
+          <Smartphone size={14} /> Phone
+        </button>
+      )}
+      {pairing && <PhonePair onClose={() => setPairing(false)} />}
       <span className="me" title={config?.is_host ? "You are the host: you can approve and steer" : "Guest: you can talk and watch"}>
         {name || "you"}
         <span className="role">{config?.is_host ? "host" : "guest"}</span>

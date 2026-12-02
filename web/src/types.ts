@@ -153,4 +153,10 @@ export interface Config {
   permission_mode: string;
   voice_model: string;
   is_host: boolean;
+  /** The https address phones use (a tunnel), when Parley was started with --phone. */
+  public_url: string;
+  /** This browser is on the host machine, so it can pair a phone. */
+  can_pair: boolean;
+  /** Changes when the web app is rebuilt: a page still running the old one offers to reload. */
+  build?: string;
 }

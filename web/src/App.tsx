@@ -5,9 +5,12 @@ import { Header } from "./components/Header";
 import { Onboarding } from "./components/Onboarding";
 import { SessionRail } from "./components/SessionRail";
 import { Lightbox } from "./components/viewer/Lightbox";
+import { PhoneApp } from "./components/phone/PhoneApp";
 import { Stage } from "./components/Stage";
-import { api } from "./lib/api";
+import { Unpaired } from "./components/PhonePair";
+import { api, NotPaired } from "./lib/api";
 import { CallProvider } from "./lib/call";
+import { usePhone } from "./lib/usePhone";
 import { usePrefs } from "./lib/prefs";
 import { useStore } from "./lib/store";
 import { useServerEvents } from "./lib/useServerEvents";
@@ -18,31 +21,38 @@ export default function App() {
   const name = useStore((s) => s.name);
   const onScreen = useStore((s) => s.tab === "screen" && !!s.artifact && !!s.focusId);
   const wide = usePrefs((p) => p.wide) && onScreen;
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<unknown>(null);
+  const phone = usePhone();
   useServerEvents();
 
   useEffect(() => {
-    api.config().then(setConfig).catch((e) => setErr(String(e)));
+    api.config().then(setConfig).catch(setErr);
   }, [setConfig]);
 
   useJumpKeys();
 
+  if (err instanceof NotPaired) return <Unpaired />;
   if (err) return <div className="fatal">Can't reach the Parley server. Is <code>parley up</code> running?</div>;
   if (!config) return <div className="boot" />;
   if (!name || (!config.has_voice && config.is_host)) return <Onboarding />;
 
+  // The call sits above both layouts, so turning the phone (or resizing a window) never drops it.
   return (
     <CallProvider>
-      <div className="app">
-        <Header />
-        <div className={`workspace${wide ? " wide" : ""}`}>
-          <SessionRail />
-          <Stage />
-          <Feed />
+      {phone ? (
+        <PhoneApp />
+      ) : (
+        <div className="app">
+          <Header />
+          <div className={`workspace${wide ? " wide" : ""}`}>
+            <SessionRail />
+            <Stage />
+            <Feed />
+          </div>
+          <CallDock />
+          <Lightbox />
         </div>
-        <CallDock />
-        <Lightbox />
-      </div>
+      )}
     </CallProvider>
   );
 }
