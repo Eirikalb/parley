@@ -1,4 +1,4 @@
-import type { Artifact, Config, Decision, Session, SessionEvent } from "../types";
+import type { Artifact, Config, Decision, Session, SessionEvent, Workspace } from "../types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -32,6 +32,9 @@ export const api = {
       check,
     }),
   start: (cwd: string, prompt: string, by: string) => post<Session>("/api/sessions", { cwd, prompt, by }),
+  branches: (cwd: string) => req<{ branches: string[]; default: string }>(`/api/branches?cwd=${encodeURIComponent(cwd)}`),
+  workspace: (cwd: string, base: string, prompt: string, by: string) =>
+    post<{ workspace: Workspace; session: Session | null }>("/api/workspaces", { cwd, base, prompt, by }),
   stop: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/stop`, {}),
   approve: (id: string, approval_id: string, allow: boolean, by: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/approval`, { approval_id, allow, by }),
