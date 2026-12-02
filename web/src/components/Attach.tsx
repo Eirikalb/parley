@@ -1,5 +1,5 @@
 import { AppWindow, Camera, File as FileIcon, FileText, Film, Image as ImageIcon, MonitorOff, MonitorUp, Paperclip, Video, X } from "lucide-react";
-import { useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { api } from "../lib/api";
 import { canCapture, recordClip, screenshot, setSharedWith, startSharing, stopSharing } from "../lib/capture";
 import { create } from "zustand";
@@ -9,6 +9,8 @@ import type { Attachment, Session } from "../types";
 interface Item {
   key: string;
   name: string;
+  file: File;
+  part: number; // how much is uploaded, 0 to 1
   done?: Attachment;
   error?: string;
 }
@@ -19,16 +21,43 @@ interface Drafts {
   items: Record<string, Item[]>;
   text: Record<string, string>;
   clip: { stop: () => void } | null;
+  queued: Record<string, boolean>; // send as soon as the files are ready
 }
-export const useDrafts = create<Drafts>(() => ({ items: {}, text: {}, clip: null }));
+export const useDrafts = create<Drafts>(() => ({ items: {}, text: {}, clip: null, queued: {} }));
 const NONE: Item[] = [];
+
+const working = (i: Item) => !i.done && !i.error;
+
+/** Waits until nothing is uploading, then says what can be sent. Null if the person cancelled meanwhile. */
+export async function whenReady(draft: string): Promise<{ text: string; ids: string[]; failed: boolean } | null> {
+  const ready = () => !useDrafts.getState().items[draft]?.some(working);
+  if (!ready()) {
+    setQueued(draft, true);
+    await new Promise<void>((res) => {
+      const off = useDrafts.subscribe((d) => {
+        if (d.queued[draft] && !ready()) return;
+        off();
+        res();
+      });
+    });
+    if (!useDrafts.getState().queued[draft]) return null;
+    setQueued(draft, false);
+  }
+  const d = useDrafts.getState();
+  const items = d.items[draft] ?? NONE;
+  return { text: (d.text[draft] ?? "").trim(), ids: items.flatMap((i) => (i.done ? [i.done.id] : [])), failed: items.some((i) => i.error) };
+}
+
+export const setQueued = (draft: string, on: boolean) => useDrafts.setState((d) => ({ queued: { ...d.queued, [draft]: on } }));
 
 export interface Attachments {
   items: Item[];
   ids: string[];
   busy: boolean;
+  failed: boolean;
   dragging: boolean;
   add: (files: Iterable<File>) => void;
+  retry: (key: string) => void;
   remove: (key: string) => void;
   clear: () => void;
   onPaste: (e: ClipboardEvent) => void;
@@ -44,23 +73,33 @@ export function useAttachments(draft: string): Attachments {
   const setItems = (fn: (list: Item[]) => Item[]) =>
     useDrafts.setState((s) => ({ items: { ...s.items, [draft]: fn(s.items[draft] ?? NONE) } }));
   const [dragging, setDragging] = useState(false);
+  const upload = (key: string, f: File) => {
+    const set = (patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
+    api
+      .upload(f, (part) => set({ part }))
+      .then((done) => set({ done }))
+      .catch((e) => set({ error: e instanceof Error ? e.message : String(e) }));
+  };
   const add = (files: Iterable<File>) => {
     for (const f of files) {
       const key = crypto.randomUUID();
-      const set = (patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
-      setItems((list) => [...list, { key, name: f.name }]);
-      api
-        .upload(f)
-        .then((done) => set({ done }))
-        .catch((e) => set({ error: e instanceof Error ? e.message : String(e) }));
+      setItems((list) => [...list, { key, name: f.name, file: f, part: 0 }]);
+      upload(key, f);
     }
   };
   return {
     items,
     ids: items.flatMap((i) => (i.done ? [i.done.id] : [])),
-    busy: items.some((i) => !i.done && !i.error),
+    busy: items.some(working),
+    failed: items.some((i) => i.error),
     dragging,
     add,
+    retry: (key) => {
+      const i = items.find((x) => x.key === key);
+      if (!i) return;
+      setItems((list) => list.map((x) => (x.key === key ? { ...x, error: undefined, part: 0 } : x)));
+      upload(key, i.file);
+    },
     remove: (key) => setItems((list) => list.filter((i) => i.key !== key)),
     clear: () => setItems(() => []),
     onPaste: (e) => {
@@ -81,13 +120,47 @@ export function useAttachments(draft: string): Attachments {
       },
       onDrop: (e) => {
         setDragging(false);
-        if (!e.dataTransfer.files.length) return;
+        if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
-        add(e.dataTransfer.files);
+        add(droppedFiles(e.dataTransfer));
       },
     },
   };
 }
+
+/** A folder arrives looking like an empty file and can't be uploaded; leave it out. */
+function droppedFiles(d: DataTransfer): File[] {
+  return [...d.items].flatMap((i) => {
+    if (i.kind !== "file" || i.webkitGetAsEntry?.()?.isDirectory) return [];
+    const f = i.getAsFile();
+    return f ? [f] : [];
+  });
+}
+
+/** A file dropped where nothing takes it would make the browser open it, replacing Parley and ending the call. */
+export function useNoStrayDrops() {
+  useEffect(() => {
+    const block = (e: globalThis.DragEvent) => {
+      if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "none";
+    };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
+}
+
+export const DropHint = ({ where }: { where: string }) => (
+  <div className="drop-hint">
+    <Paperclip size={18} /> Drop to attach to {where}
+  </div>
+);
+
+const progress = (i: Item) => i.error ?? (i.part >= 1 ? "processing…" : i.part > 0 ? `uploading ${Math.round(i.part * 100)}%` : "uploading…");
 
 const ICON = { image: ImageIcon, video: Film, pdf: FileText, text: FileText, file: FileIcon };
 
@@ -124,8 +197,13 @@ export function AttachmentTray({ att }: { att: Attachments }) {
             {!i.error && <span className="spinner" />}
             <span className="att-text">
               <span className="att-name">{i.name}</span>
-              <span className="att-note">{i.error ?? "uploading…"}</span>
+              <span className="att-note">{progress(i)}</span>
             </span>
+            {i.error && (
+              <button className="linkish" onClick={() => att.retry(i.key)}>
+                Retry
+              </button>
+            )}
             <button className="icon-btn" onClick={() => att.remove(i.key)} aria-label={`Remove ${i.name}`}>
               <X size={13} />
             </button>

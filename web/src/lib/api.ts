@@ -34,11 +34,27 @@ export const api = {
     }),
   start: (cwd: string, prompt: string, by: string, attachments: string[] = []) =>
     post<Session>("/api/sessions", { cwd, prompt, by, attachments }),
-  upload: (f: File) =>
-    req<Attachment>("/api/media", {
-      method: "POST",
-      body: f,
-      headers: { "Content-Type": "application/octet-stream", "X-Parley-Name": encodeURIComponent(f.name || "file") },
+  /** XMLHttpRequest because fetch can't say how far an upload has come. `onProgress(1)` means the server is processing it. */
+  upload: (f: File, onProgress: (part: number) => void) =>
+    new Promise<Attachment>((res, rej) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", "/api/media");
+      x.setRequestHeader("Content-Type", "application/octet-stream");
+      x.setRequestHeader("X-Parley-Name", encodeURIComponent(f.name || "file"));
+      x.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.min(0.99, e.loaded / e.total));
+      x.upload.onload = () => onProgress(1);
+      x.onerror = () => rej(new Error("the upload was interrupted"));
+      x.onload = () => {
+        let body: { detail?: string } | null = null;
+        try {
+          body = JSON.parse(x.responseText);
+        } catch {
+          /* not json */
+        }
+        if (x.status < 300 && body) res(body as unknown as Attachment);
+        else rej(new Error(body?.detail ?? (x.statusText || "upload failed")));
+      };
+      x.send(f);
     }),
   shareScreen: (share_id: string, session_ids: string[], by: string) => post<Screen>("/api/screen", { share_id, session_ids, by }),
   stopScreen: (id: string) => req(`/api/screen/${id}`, { method: "DELETE", keepalive: true }),

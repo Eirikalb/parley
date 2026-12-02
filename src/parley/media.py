@@ -194,6 +194,13 @@ def _end_time(container: Any, stream: Any) -> float:
     return end
 
 
+def _still(frame: Any) -> Any:
+    """Scaled while decoding: turning a full-size screen frame into a picture first is several times slower."""
+    k = min(1.0, FRAME_EDGE / max(frame.width, frame.height))
+    size = (max(1, round(frame.width * k)), max(1, round(frame.height * k)))
+    return frame.reformat(width=size[0], height=size[1], format="rgb24", interpolation="AREA").to_image()
+
+
 def video_frames(path: Path, max_frames: int = MAX_FRAMES) -> tuple[float, list[tuple[float, Any]]]:
     """Evenly spaced stills: about one a second for a short clip, `max_frames` across a long one."""
     import av
@@ -220,16 +227,16 @@ def video_frames(path: Path, max_frames: int = MAX_FRAMES) -> tuple[float, list[
                     if (f.time or 0) - start >= t - 0.01:
                         break
                 if best is not None:
-                    out.append((max(0.0, (best.time or 0) - start), best.to_image()))
+                    out.append((max(0.0, (best.time or 0) - start), _still(best)))
         else:
             todo, f = list(targets), None
             for f in c.decode(stream):
                 if todo and (f.time or 0) - start >= todo[0] - 0.01:
-                    out.append((max(0.0, (f.time or 0) - start), f.to_image()))
+                    out.append((max(0.0, (f.time or 0) - start), _still(f)))
                     while todo and (f.time or 0) - start >= todo[0] - 0.01:
                         todo.pop(0)
             if f is not None and todo:
-                out.append((max(0.0, (f.time or 0) - start), f.to_image()))
+                out.append((max(0.0, (f.time or 0) - start), _still(f)))
     frames: list[tuple[float, Any]] = []
     for t, img in out:
         if not frames or t > frames[-1][0]:

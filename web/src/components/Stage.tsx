@@ -5,7 +5,7 @@ import { ago } from "../lib/format";
 import { useStore } from "../lib/store";
 import type { Decision, Session } from "../types";
 import { ArtifactView } from "./ArtifactView";
-import { AttachButtons, AttachmentTray, ShareScreenButton, useAttachments, useDrafts } from "./Attach";
+import { AttachButtons, AttachmentTray, DropHint, setQueued, ShareScreenButton, useAttachments, useDrafts, whenReady } from "./Attach";
 import { EventRow } from "./EventRow";
 import { DecisionCard } from "./Feed";
 import { Deliverable, Empty, shownStatus, SourceIcon, StatusPill, Verified } from "./ui";
@@ -19,6 +19,8 @@ export function Stage() {
   const artifact = useStore((st) => st.artifact);
   const setEvents = useStore((st) => st.setEvents);
   const hasEvents = useStore((st) => (focusId ? !!st.events[focusId] : false));
+  const isHost = useStore((st) => st.config?.is_host);
+  const att = useAttachments(focusId ?? "");
 
   useEffect(() => {
     if (focusId && !hasEvents) api.session(focusId).then((d) => setEvents(focusId, d.events)).catch(() => {});
@@ -33,8 +35,15 @@ export function Stage() {
       </main>
     );
 
+  const takesFiles = isHost && s.source !== "viktor";
+
   return (
-    <main className="stage">
+    <main
+      className="stage"
+      {...(takesFiles ? att.drop : {})}
+      onDropCapture={(e) => takesFiles && e.dataTransfer.types.includes("Files") && setTab("live")} // so you see what you attached
+    >
+      {takesFiles && att.dragging && <DropHint where={s.title} />}
       <StageHeader s={s} />
       <div className="tabs">
         <button className={`tab${tab === "live" ? " on" : ""}`} onClick={() => setTab("live")}>
@@ -208,15 +217,19 @@ function Composer({ s }: { s: Session }) {
   const att = useAttachments(s.id);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const queued = useDrafts((d) => !!d.queued[s.id]);
 
   if (!isHost) return <div className="composer composer-guest">Talk on the call to steer sessions. Only the host can type to them.</div>;
 
   const send = async (force = false) => {
-    if (busy || att.busy || (!text.trim() && !att.ids.length)) return;
-    setBusy(true);
+    if (busy || queued || (!text.trim() && !att.items.length)) return;
     setErr(null);
+    const m = await whenReady(s.id);
+    if (!m || (!m.text && !m.ids.length && !m.failed)) return;
+    if (m.failed) return setErr("A file didn't upload. Retry it or remove it, then send.");
+    setBusy(true);
     try {
-      const r = await api.send(s.id, text.trim(), name, !force, att.ids);
+      const r = await api.send(s.id, m.text, name, !force, m.ids);
       if (r.forwarded) {
         setText("");
         att.clear();
@@ -230,7 +243,7 @@ function Composer({ s }: { s: Session }) {
   };
 
   return (
-    <div className={`composer-wrap${att.dragging ? " dropping" : ""}`} {...att.drop}>
+    <div className="composer-wrap">
       {held && (
         <div className="held">
           <DecisionCard d={held} compact />
@@ -246,6 +259,14 @@ function Composer({ s }: { s: Session }) {
       )}
       {err && <div className="form-error">{err}</div>}
       <AttachmentTray att={att} />
+      {queued && (
+        <div className="hint queued" role="status">
+          Sends when the files are ready.{" "}
+          <button className="linkish" onClick={() => setQueued(s.id, false)}>
+            Cancel
+          </button>
+        </div>
+      )}
       <div className="composer">
         {s.source !== "viktor" && <AttachButtons att={att} onError={setErr} />}
         <textarea
@@ -264,7 +285,7 @@ function Composer({ s }: { s: Session }) {
             }
           }}
         />
-        <button className="send" disabled={(!text.trim() && !att.ids.length) || busy || att.busy} onClick={() => send()} aria-label="Send">
+        <button className="send" disabled={(!text.trim() && !att.items.length) || busy || queued} onClick={() => send()} aria-label="Send">
           <ArrowUp size={16} />
         </button>
       </div>
