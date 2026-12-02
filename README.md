@@ -89,6 +89,8 @@ flowchart LR
 | "Tell the flaky test one to stub Stripe in e2e." | Checked, then forwarded, then confirmed |
 | "Start a session in acme-web to add rate limiting to the login route." | A new Claude Code session in that repository |
 | "Show me the diff." | Uncommitted changes on everyone's screen |
+| "Show me the pull request." | Description, checks, reviews and files, with review threads on their lines (uses the host's `gh`) |
+| "Put up the README." / "Show the screenshot." | Rendered Markdown, highlighted code, images, video, audio or PDF |
 | "Stop the pricing session." | Interrupts it |
 | "Quiet for a bit." | Holds routine news; approvals and blockers still come through |
 

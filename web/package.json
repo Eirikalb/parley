@@ -7,14 +7,19 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test 'test/*.test.ts'"
   },
   "dependencies": {
     "@livekit/components-react": "^2.9.26",
+    "@shikijs/core": "^4.6.0",
+    "@shikijs/engine-javascript": "^4.6.0",
+    "@shikijs/langs": "^4.6.0",
     "dompurify": "^3.5.0",
     "livekit-client": "^2.26.1",
     "lucide-react": "^1.85.0",
     "marked": "^18.4.0",
+    "mermaid": "^12.4.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

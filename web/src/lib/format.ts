@@ -1,12 +1,3 @@
-import DOMPurify from "dompurify";
-import { marked } from "marked";
-
-marked.setOptions({ gfm: true, breaks: true });
-
-export function md(text: string): string {
-  return DOMPurify.sanitize(marked.parse(text || "", { async: false }) as string);
-}
-
 export function ago(ms: number): string {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 10) return "now";

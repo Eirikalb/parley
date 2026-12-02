@@ -54,13 +54,52 @@ export interface Decision {
   ts: number;
 }
 
+export interface PrComment {
+  by: string;
+  body: string;
+  at: string;
+  state?: string;
+}
+
+export interface PrThread {
+  path: string;
+  line: number | null;
+  side: "LEFT" | "RIGHT";
+  comments: PrComment[];
+}
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  body: string;
+  state: "OPEN" | "DRAFT" | "MERGED" | "CLOSED";
+  author: string;
+  base: string;
+  head: string;
+  url: string;
+  created_at: string;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  conflicts: boolean;
+  review: string;
+  checks: { name: string; state: "pass" | "fail" | "skip" | "pending"; url: string }[];
+  commits: { oid: string; title: string }[];
+  conversation: PrComment[];
+  threads: PrThread[];
+  note: string;
+}
+
 export interface Artifact {
   id: string;
-  kind: "diff" | "message" | "transcript" | "file" | "plan" | "recap";
+  kind: "diff" | "message" | "transcript" | "file" | "plan" | "recap" | "pr";
   title: string;
   session_id: string | null;
   content: string;
   language: string;
+  events?: SessionEvent[]; // what a transcript is made of
+  pr?: PullRequest | null;
+  assets?: string[]; // media it shows, as written in the text
   shown_by: string;
   ts: number;
 }
