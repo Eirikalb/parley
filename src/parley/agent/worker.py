@@ -406,6 +406,7 @@ class Announcer:
                 instructions=(
                     "A background coding session just changed. Tell the human in one or two short sentences, "
                     "with your recommendation if one is obvious, then stop. Don't announce it as an update; just say it. "
+                    "Ask at most one question, and none if they haven't answered your last one yet. "
                     f"What happened: {a['summary']}"
                 )
             )
@@ -514,8 +515,10 @@ async def entrypoint(ctx: JobContext) -> None:
         brief = "The Parley server isn't answering."
     session.generate_reply(
         instructions=(
-            f"Greet {convo.floor_name} in one short sentence. Then brief them: say how many sessions need them and which, "
-            f"in one or two sentences, with your recommendation. Use these exact counts:\n{brief}"
+            f"Greet {convo.floor_name} in one short sentence. Then start briefing them: say how many sessions "
+            "need them, walk through only the most urgent one in order (what it was doing, what happened, what it needs, "
+            "your recommendation; call session_details for it first), ask one question about it and stop. Take up the next only after they answer. "
+            f"If none need them, say so and ask nothing. Use these exact counts:\n{brief}"
         )
     )
 
