@@ -69,7 +69,8 @@ export const useStore = create<State>((set) => ({
     set((st) => {
       const list = st.events[e.session_id];
       if (!list) return {};
-      if (list.some((x) => x.id === e.id)) return {};
+      // A tool call comes again when it finishes.
+      if (list.some((x) => x.id === e.id)) return { events: { ...st.events, [e.session_id]: list.map((x) => (x.id === e.id ? e : x)) } };
       return { events: { ...st.events, [e.session_id]: [...list, e].slice(-300) } };
     }),
   setEvents: (id, evs) => set((st) => ({ events: { ...st.events, [id]: evs } })),

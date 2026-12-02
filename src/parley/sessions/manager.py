@@ -103,6 +103,12 @@ class SessionManager:
         ]
         return candidates[0] if candidates else None
 
+    def claude_id(self, s: Session) -> str:
+        """The id its transcript is filed under."""
+        if (run := self.runs.get(s.id)) and run.claude_session_id:
+            return run.claude_session_id
+        return next((c for c, sid in self.claude_alias.items() if sid == s.id), s.id)
+
     def recent_events(self, sid: str, n: int = 40) -> list[SessionEvent]:
         return list(self.events.get(sid, []))[-n:]
 
@@ -384,7 +390,12 @@ class SessionManager:
     async def _emit(self, ev: SessionEvent) -> None:
         sid = self.claude_alias.get(ev.session_id, ev.session_id)
         ev.session_id = sid
-        self.events.setdefault(sid, deque(maxlen=300)).append(ev)
+        events = self.events.setdefault(sid, deque(maxlen=300))
+        known = next((i for i, e in enumerate(events) if e.id == ev.id), None)
+        if known is None:
+            events.append(ev)
+        else:
+            events[known] = ev  # a tool call that finished
         await self.hub.publish("session.event", ev.model_dump(mode="json"))
 
     async def _update(self, sid: str, fields: dict[str, Any]) -> None:
@@ -465,9 +476,15 @@ class SessionManager:
             self.events[fresh.id] = deque(evs, maxlen=300)
             await self._publish_session(fresh)
             return
+        by_id = {e.id: e for e in self.events[fresh.id]}
         known = {(e.kind, e.text[:200]) for e in self.events[fresh.id]}
+        first = min((e.ts for e in by_id.values()), default=0)
         for e in evs:
-            if (e.kind, e.text[:200]) not in known:
+            if e.kind == "tool" and e.data.get("tool_id"):
+                old = by_id.get(e.id)
+                if e.ts >= first and (old is None or old.data != e.data):
+                    await self._emit(e)
+            elif (e.kind, e.text[:200]) not in known:
                 await self._emit(e)
         changed = any(
             getattr(cur, k) != getattr(fresh, k)

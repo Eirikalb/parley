@@ -53,7 +53,7 @@ function Screen({ a }: { a: Artifact }) {
   else if (isMedia) body = <Media src={`/api/artifacts/${a.id}/assets/0`} kind={a.language} title={a.title} />;
   else if (a.pr) body = <PrView a={a} pr={a.pr} tab={prTab} setTab={setPrTab} wrap={wrap} split={split} />;
   else if (isEvents && rendered)
-    body = events.map((e) => <EventRow key={e.id} e={e} />);
+    body = events.map((e) => <EventRow key={e.id} e={e} sid={e.session_id} />);
   else if (isDiff) body = <DiffView text={text} wrap={wrap} split={split} />;
   else if (isDoc && rendered) body = <Markdown className="doc" text={text} artifact={a} flavor={isFile ? "doc" : "chat"} toc />;
   else if (isSvg && rendered) body = <Diagram svg={text} title={a.title} />;

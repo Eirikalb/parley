@@ -35,7 +35,7 @@ export function useServerEvents() {
             break;
           case "session.event":
             st.addEvent(payload);
-            if (payload.kind === "tool" && Date.now() - lastClick > 1200) {
+            if (payload.kind === "tool" && (payload.data?.state ?? "running") === "running" && Date.now() - lastClick > 1200) {
               lastClick = Date.now();
               earcons.click();
             }

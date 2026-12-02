@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import secrets
 from datetime import timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from ..jev.client import JevClient
 from ..jev.decisions import assess_instruction
 from ..sessions.manager import SessionManager
 from ..sessions.models import Decision
+from ..sessions.tools import tool_detail
 from ..workspaces import create_workspace, list_branches
 from .hub import Hub
 
@@ -208,8 +210,21 @@ def create_app() -> FastAPI:
             raise HTTPException(404, "no such session")
         return {
             "session": s.model_dump(mode="json"),
-            "events": [e.model_dump(mode="json") for e in manager.recent_events(s.id, 80)],
+            "events": [e.model_dump(mode="json") for e in manager.recent_events(s.id, 200)],
         }
+
+    @app.get("/api/sessions/{sid}/tools/{tool_id}")
+    async def get_tool(sid: str, tool_id: str, request: Request):
+        require_host(request)  # what a tool read or printed can hold secrets
+        s = manager.get(sid)
+        detail = None
+        if s and s.source == "claude-code" and re.fullmatch(r"[\w-]+", tool_id):
+            detail = await asyncio.to_thread(
+                tool_detail, manager.settings.claude_projects_dir, manager.claude_id(s), tool_id
+            )
+        if not detail:
+            raise HTTPException(404, "that call is not in the transcript")
+        return detail
 
     @app.post("/api/sessions")
     async def start_session(body: StartBody, request: Request):
