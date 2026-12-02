@@ -58,7 +58,7 @@ Before building Parley we read 181 public bug reports, forum threads, reviews an
 - [Simon Willison on parallel coding agents](https://simonwillison.net/2025/Oct/5/parallel-coding-agents/)
 - [Addy Osmani on the cognitive load of parallel agents](https://addyosmani.com/blog/cognitive-parallel-agents/)
 
-**So:** Parley leads with what needs you and its recommendation, groups the rest, and stays quiet about routine progress. The rail sorts by attention, not by recency.
+**So:** Parley leads with what needs you, one item at a time: context in order, its recommendation, then a single question. It waits for your answer before moving on, and stays quiet about routine progress. The rail sorts by attention, not by recency.
 
 ## 7. Opinionated, not argumentative
 
