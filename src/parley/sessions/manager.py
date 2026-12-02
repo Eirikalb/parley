@@ -130,7 +130,9 @@ class SessionManager:
                 await run.send(text, by=by)
         return self.sessions[s.id]
 
-    async def start_session(self, cwd: str, prompt: str, by: str, title: str | None = None) -> Session:
+    async def start_session(
+        self, cwd: str, prompt: str, by: str, title: str | None = None, branch: str = ""
+    ) -> Session:
         cwd = os.path.expanduser(cwd)
         if not os.path.isdir(cwd):
             raise ValueError(f"{cwd} is not a directory")
@@ -141,6 +143,7 @@ class SessionManager:
             title=title or prompt[:70],
             cwd=cwd,
             repo=os.path.basename(cwd.rstrip("/")),
+            branch=branch,
             status=Status.WORKING,
             status_reason="starting",
             last_user=prompt,
@@ -154,6 +157,9 @@ class SessionManager:
         self.runs[sid] = run
         asyncio.create_task(self._start_run(run, prompt))
         return s
+
+    async def note(self, sid: str, text: str) -> None:
+        await self._emit(SessionEvent(session_id=sid, kind="note", text=text))
 
     async def _start_run(self, run: claude_code.ManagedRun, prompt: str) -> None:
         try:

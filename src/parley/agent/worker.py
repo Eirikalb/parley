@@ -47,8 +47,8 @@ class ParleyAPI:
         r.raise_for_status()
         return r.json()
 
-    async def post(self, path: str, body: dict):
-        r = await self.http.post(path, json=body)
+    async def post(self, path: str, body: dict, timeout: float = 20):
+        r = await self.http.post(path, json=body, timeout=timeout)
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail")
@@ -167,6 +167,21 @@ def agenda(sessions: list[dict]) -> str:
     return "\n".join(out)
 
 
+def repo_cwd(sessions: list[dict], name: str) -> str | None:
+    """Where a repository known by `name` is checked out. A worktree answers to its own name; its repository's
+    name means the main checkout, even when only its worktrees have sessions."""
+    name = name.lower().strip()
+    cwds = [(s.get("repo", "").lower(), s["cwd"]) for s in sessions if s.get("cwd")]
+    for repo, cwd in cwds:
+        if repo == name:
+            return cwd
+    for _, cwd in cwds:
+        main, sep, _ = cwd.partition("/.claude/worktrees/")
+        if sep and main.rsplit("/", 1)[-1].lower() == name:
+            return main
+    return None
+
+
 class ParleyAgent(Agent):
     def __init__(self, api: ParleyAPI, convo: Convo, stance: str):
         super().__init__(instructions=instructions(stance))
@@ -200,7 +215,7 @@ class ParleyAgent(Agent):
         s = data["session"]
         recent = [f"{e['kind']}: {e['text'][:200]}" for e in data["events"][-6:]]
         return (
-            f"{_line(s)}\nAsked: {s.get('last_user', '')[:500]}\nLast message: {s.get('last_assistant', '')[-1200:]}\n"
+            f"{_line(s)}\nBranch: {code(s.get('branch', ''))}\nAsked: {s.get('last_user', '')[:500]}\nLast message: {s.get('last_assistant', '')[-1200:]}\n"
             f"Last tool: {speakable_reason(s.get('last_tool', ''))}\nRecent (for you; never read code or paths aloud):\n"
             + "\n".join(recent)
         )
@@ -249,17 +264,9 @@ class ParleyAgent(Agent):
             repository: A repository name Parley already knows (from an existing session) or an absolute path.
             task: The task, written as a clear instruction for the coding agent.
         """
-        cwd = repository
-        if not repository.startswith(("/", "~")):
-            sessions = await self.api.get("/api/sessions")
-            match = next(
-                (s for s in sessions if s.get("repo", "").lower() == repository.lower() and s.get("cwd")),
-                None,
-            )
-            if not match:
-                known = sorted({s["repo"] for s in sessions if s.get("repo")})
-                return f"I don't know a repository called {repository}. Known: {', '.join(known[:12])}."
-            cwd = match["cwd"]
+        cwd, unknown = await self._repo_path(repository)
+        if unknown:
+            return unknown
         try:
             s = await self.api.post(
                 "/api/sessions", {"cwd": cwd, "prompt": task, "by": self.convo.floor_name}
@@ -268,6 +275,53 @@ class ParleyAgent(Agent):
             return f"Could not start: {e}"
         self.convo.actions.append(f"Started '{task[:80]}' in {s['repo']}")
         return f"Started a new session in {s['repo']}. It's working; I'll tell you when it needs you."
+
+    async def _repo_path(self, repository: str) -> tuple[str, str]:
+        """(path, "") for a repository the human named, or ("", what to say instead)."""
+        if repository.startswith(("/", "~")):
+            return repository, ""
+        sessions = await self.api.get("/api/sessions")
+        if cwd := repo_cwd(sessions, repository):
+            return cwd, ""
+        known = sorted({s["repo"] for s in sessions if s.get("repo")})
+        return "", f"I don't know a repository called {repository}. Known: {', '.join(known[:12])}."
+
+    @function_tool()
+    async def create_workspace(
+        self, context: RunContext, repository: str, branch: str = "", task: str = "", name: str = ""
+    ) -> str:
+        """Create a new workspace: a separate copy of a repository on its own new branch, started from a given
+        branch. Existing checkouts are left alone. With a task, also starts a Claude Code session in it. Use this
+        instead of start_session when the human names a branch to start from, or asks for a workspace or worktree.
+
+        Args:
+            repository: A repository name Parley already knows (from an existing session) or an absolute path.
+            branch: The existing branch to start from, as the human said it. Empty for the default branch.
+            task: What the new session should do, as a clear instruction. Empty to only create the workspace.
+            name: A name for the workspace and its new branch, only if the human gave one.
+        """
+        cwd, unknown = await self._repo_path(repository)
+        if unknown:
+            return unknown
+        try:
+            res = await self.api.post(
+                "/api/workspaces",
+                {"cwd": cwd, "base": branch, "name": name, "prompt": task, "by": self.convo.floor_name},
+                timeout=240,  # a fetch and a full checkout
+            )
+        except httpx.TimeoutException:
+            return "It is taking unusually long and may still finish. Check list_sessions before trying again."
+        except RuntimeError as e:
+            return f"Could not create the workspace: {e}"
+        ws = res["workspace"]
+        self.convo.actions.append(
+            f"Created workspace `{ws['branch']}` from `{ws['base']}` in {ws['repo']}"
+            + (f" and started '{task[:80]}'" if res["session"] else "")
+        )
+        said = f"Created a workspace in {ws['repo']} from {ws['base']}, on new branch {code(ws['branch'])}. {ws['note']}".strip()
+        if res["session"]:
+            return f"{said} A session is working in it. Confirm in a few words which branch it started from."
+        return f"{said} No session is in it yet. To start one there, call start_session with repository {code(ws['path'])}."
 
     @function_tool()
     async def stop_session(self, context: RunContext, session: str) -> str:
@@ -405,7 +459,9 @@ class Announcer:
                 pass
             self.session.generate_reply(
                 instructions=(
-                    "A background coding session just changed. Tell the human in one or two short sentences, "
+                    "A background coding session just changed. If you are in a technical discussion with the human "
+                    "that this has nothing to do with, say nothing about it now: no words, no mention that you are "
+                    "holding something. Otherwise tell the human in one or two short sentences, "
                     "with your recommendation if one is obvious, then stop. Don't announce it as an update; just say it. "
                     "Ask at most one question, and none if they haven't answered your last one yet. "
                     f"What happened: {a['summary']}"

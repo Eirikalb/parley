@@ -19,6 +19,7 @@ The first run builds the web app and opens it in your browser. Paste a Gemini ke
 - **Finds your sessions.** It reads the transcripts Claude Code already writes to `~/.claude/projects`, so sessions you started in a terminal show up without any setup. Each one gets a status read from the transcript (working, needs you, idle, stalled), never guessed from the prose.
 - **Briefs you, then gets out of the way.** It leads with what needs you, one item at a time: the context in order, what it would do, then one question. *"Two things need you. First, the auth session. Its build is picking up stale files, so it wants to delete the build folder; I'd approve it. Should I?"* It waits for your answer before the next one. While sessions work, it stays quiet. When one finishes, gets stuck or asks for permission, it tells you at the next natural pause, not mid-sentence.
 - **Relays and steers.** Say *"tell the flaky test session to stub Stripe"*. Parley forwards it to that session, resuming it through the Claude Agent SDK if you started it elsewhere, and confirms which session got what.
+- **Works from any branch.** Parley can create a workspace from a branch you name: a git worktree on a new branch under `.claude/worktrees/`, refreshed from origin first. Your checkout and its uncommitted changes stay as they are.
 - **Approvals by voice, done carefully.** When a session wants to run a command, Parley says what it does in plain words and waits for an explicit yes. Silence is never a yes. You can also click Approve.
 - **Doesn't take "done" on faith.** A session saying it's done is a claim. Parley checks the transcript for evidence (tests that passed, a build that ran) and says *verified* or *it says it's done, but I see no evidence it checked*.
 - **Pushes back.** Before forwarding something destructive or contradicted by the evidence (*"just force-push it"* when tests are failing), it says what worries it and asks you to confirm.
@@ -88,6 +89,7 @@ flowchart LR
 | "Approve it." | Parley describes the command in plain words and waits for your yes |
 | "Tell the flaky test one to stub Stripe in e2e." | Checked, then forwarded, then confirmed |
 | "Start a session in acme-web to add rate limiting to the login route." | A new Claude Code session in that repository |
+| "New workspace in acme-web from the release branch, fix the login redirect." | A git worktree on its own new branch, and a session in it |
 | "Show me the diff." | Uncommitted changes on everyone's screen |
 | "Show me the pull request." | Description, checks, reviews and files, with review threads on their lines (uses the host's `gh`) |
 | "Put up the README." / "Show the screenshot." | Rendered Markdown, highlighted code, images, video, audio or PDF |
@@ -100,7 +102,7 @@ flowchart LR
 
 Sharing shows your sessions to everyone with the link: titles, transcripts, diffs. Only share on a network you trust.
 
-Everything that can change code on your machine is **host-only**: starting sessions, steering them, approving tool calls and saving keys. Requests are host requests only when they come from the machine itself; guests get a clear "only the host can do that". Reads (Read, Grep, Glob and similar) pass without asking. Edits and shell commands ask, unless you set `PARLEY_PERMISSION_MODE=acceptEdits`. Pending approvals never time out into a yes.
+Everything that can change code on your machine is **host-only**: starting sessions, creating workspaces, steering them, approving tool calls and saving keys. Requests are host requests only when they come from the machine itself; guests get a clear "only the host can do that". Reads (Read, Grep, Glob and similar) pass without asking. Edits and shell commands ask, unless you set `PARLEY_PERMISSION_MODE=acceptEdits`. Pending approvals never time out into a yes.
 
 ## Configuration
 

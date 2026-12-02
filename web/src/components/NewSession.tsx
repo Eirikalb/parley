@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 
@@ -14,15 +14,36 @@ export function NewSession({ onClose }: { onClose: () => void }) {
   }, [sessions]);
   const [cwd, setCwd] = useState(repos[0]?.[0] ?? "");
   const [prompt, setPrompt] = useState("");
+  const [isolated, setIsolated] = useState(false);
+  const [base, setBase] = useState("");
+  const [known, setKnown] = useState<{ branches: string[]; default: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  // Suggestions only: the server resolves the branch, and says so if it can't.
+  useEffect(() => {
+    setKnown(null);
+    if (!isolated || !cwd) return;
+    let stale = false;
+    const t = setTimeout(() => {
+      api.branches(cwd).then(
+        (b) => !stale && setKnown(b),
+        () => {},
+      );
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [isolated, cwd]);
 
   const submit = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const s = await api.start(cwd, prompt, name || "you");
-      focus(s.id);
+      const by = name || "you";
+      const s = isolated ? (await api.workspace(cwd, base, prompt, by)).session : await api.start(cwd, prompt, by);
+      if (s) focus(s.id);
       onClose();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -42,7 +63,10 @@ export function NewSession({ onClose }: { onClose: () => void }) {
         </div>
         <label className="field">
           <span>Repository</span>
-          <input list="parley-repos" value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="/path/to/repo" className="mono" />
+          <input list="parley-repos" value={cwd} onChange={(e) => {
+              setCwd(e.target.value);
+              setBase(""); // a branch belongs to the repository it was picked for
+            }} placeholder="/path/to/repo" className="mono" />
           <datalist id="parley-repos">
             {repos.map(([path, repo]) => (
               <option key={path} value={path}>
@@ -51,6 +75,28 @@ export function NewSession({ onClose }: { onClose: () => void }) {
             ))}
           </datalist>
         </label>
+        <label className="check-field">
+          <input type="checkbox" checked={isolated} onChange={(e) => setIsolated(e.target.checked)} />
+          <span>New workspace from a branch</span>
+        </label>
+        {isolated && (
+          <label className="field">
+            <span>Start from</span>
+            <input
+              list="parley-branches"
+              value={base}
+              onChange={(e) => setBase(e.target.value)}
+              placeholder={known?.default || "default branch"}
+              className="mono"
+            />
+            <datalist id="parley-branches">
+              {known?.branches.map((b) => (
+                <option key={b} value={b} />
+              ))}
+            </datalist>
+            <small className="fine">A separate worktree on a new branch. Uncommitted changes stay where they are.</small>
+          </label>
+        )}
         <label className="field">
           <span>Task</span>
           <textarea
@@ -58,14 +104,14 @@ export function NewSession({ onClose }: { onClose: () => void }) {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="What should it do? Or just say it on the call: “start a session in acme-web to fix the flaky checkout test”."
-            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && cwd && prompt && submit()}
+            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && cwd && prompt.trim() && !busy && submit()}
           />
         </label>
         {err && <div className="form-error">{err}</div>}
         <div className="modal-foot">
           <span className="hint">Tools that change things ask for approval first. Reads go through.</span>
-          <button className="btn btn-primary" disabled={!cwd || !prompt || busy} onClick={submit}>
-            {busy ? "Starting…" : "Start session"}
+          <button className="btn btn-primary" disabled={!cwd || !prompt.trim() || busy} onClick={submit}>
+            {busy ? (isolated ? "Creating workspace…" : "Starting…") : "Start session"}
           </button>
         </div>
       </div>

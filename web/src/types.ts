@@ -1,5 +1,14 @@
 export type Status = "working" | "waiting" | "idle" | "done" | "error" | "stalled";
 
+export interface Workspace {
+  path: string;
+  branch: string;
+  base: string;
+  commit: string;
+  repo: string;
+  note: string;
+}
+
 export interface Approval {
   id: string;
   tool: string;
