@@ -6,7 +6,8 @@ import { Onboarding } from "./components/Onboarding";
 import { SessionRail } from "./components/SessionRail";
 import { Lightbox } from "./components/viewer/Lightbox";
 import { Stage } from "./components/Stage";
-import { api } from "./lib/api";
+import { Unpaired } from "./components/PhonePair";
+import { api, NotPaired } from "./lib/api";
 import { CallProvider } from "./lib/call";
 import { usePrefs } from "./lib/prefs";
 import { useStore } from "./lib/store";
@@ -18,15 +19,16 @@ export default function App() {
   const name = useStore((s) => s.name);
   const onScreen = useStore((s) => s.tab === "screen" && !!s.artifact && !!s.focusId);
   const wide = usePrefs((p) => p.wide) && onScreen;
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<unknown>(null);
   useServerEvents();
 
   useEffect(() => {
-    api.config().then(setConfig).catch((e) => setErr(String(e)));
+    api.config().then(setConfig).catch(setErr);
   }, [setConfig]);
 
   useJumpKeys();
 
+  if (err instanceof NotPaired) return <Unpaired />;
   if (err) return <div className="fatal">Can't reach the Parley server. Is <code>parley up</code> running?</div>;
   if (!config) return <div className="boot" />;
   if (!name || (!config.has_voice && config.is_host)) return <Onboarding />;

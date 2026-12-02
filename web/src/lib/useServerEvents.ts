@@ -18,6 +18,8 @@ export function useServerEvents() {
       ws.onopen = () => {
         retry = 0;
         useStore.getState().setConnected(true);
+        // The server may have restarted with new settings (a merge with --follow, phone mode on).
+        api.config().then(useStore.getState().setConfig).catch(() => {});
       };
       ws.onclose = () => {
         useStore.getState().setConnected(false);
