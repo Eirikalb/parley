@@ -1,4 +1,9 @@
-"""A pull request as an artifact, read through the host's own `gh`. Nothing here writes to GitHub."""
+"""A pull request as an artifact, read through the host's own `gh`.
+
+The one write is `merge_pr`, and only a person triggers it: the Merge button,
+host-only, never the voice agent. With `parley up --follow`, a merge to the
+followed branch is how a fix goes live.
+"""
 
 from __future__ import annotations
 
@@ -123,6 +128,23 @@ def shape(view: dict[str, Any], comments: list[dict[str, Any]], note: str = "") 
         "threads": list(threads.values()),
         "note": note,
     }
+
+
+async def merge_pr(s: Session, number: int) -> str:
+    """Merge with a merge commit, as this repository's history does. Returns the base branch."""
+    cwd = os.path.expanduser(s.cwd)
+    if not s.cwd or not Path(cwd).is_dir():
+        raise GhError("This session has no working directory to merge from.")
+    view = json.loads(await gh(cwd, "pr", "view", str(number), "--json", "state,isDraft,mergeable,baseRefName"))
+    base = view.get("baseRefName") or "its base"
+    if view.get("state") != "OPEN":
+        raise GhError(f"Pull request #{number} is {str(view.get('state') or 'not open').lower()}, so there's nothing to merge.")
+    if view.get("isDraft"):
+        raise GhError(f"Pull request #{number} is a draft. Mark it ready for review first.")
+    if view.get("mergeable") == "CONFLICTING":
+        raise GhError(f"Pull request #{number} conflicts with {base}. Ask the session to merge {base} in first.")
+    await gh(cwd, "pr", "merge", str(number), "--merge")
+    return base
 
 
 async def pr_artifact(s: Session, number: int | None = None) -> Artifact:
