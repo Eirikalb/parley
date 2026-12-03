@@ -189,6 +189,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     from .deploy import DeployError, follow
 
     next_check, skip = time.monotonic() + FOLLOW_EVERY_S, ""
+    next_tunnel_check = time.monotonic() + 15
     try:
         while True:
             time.sleep(1.5)
@@ -207,6 +208,9 @@ def cmd_up(args: argparse.Namespace) -> int:
             if not sup.alive("server"):
                 say("Parley server exited.", "r")
                 return 1
+            if tunnel_pid and time.monotonic() >= next_tunnel_check:
+                next_tunnel_check = time.monotonic() + 15
+                tunnel_pid = keep_tunnel(tunnel_pid)
             if not sup.alive("agent") and load_settings().has_voice:
                 if "agent" in sup.procs:
                     say("  Voice agent stopped; restarting…", "y")
@@ -225,16 +229,53 @@ def phone_address(phone: bool, port: int) -> int:
 
     After a `--follow` restart the tunnel from before is still running (an exec keeps children), and
     its address is already in PARLEY_PUBLIC_URL: adopt it, so it is still ours to stop at the end.
+    Otherwise, in order: your named Cloudflare tunnel (PARLEY_TUNNEL_TOKEN), an https address you run
+    yourself (PARLEY_PUBLIC_URL alone: Tailscale, a tunnel running as a service), or a quick tunnel.
     """
-    found = tunnel.adopt()
+    found = tunnel.adopt()  # it also forgets a dead quick tunnel's address
+    quick = bool(found) and tunnel.is_quick(found[1])
+    if quick and os.environ.get("PARLEY_PUBLIC_URL") == found[1]:
+        del os.environ["PARLEY_PUBLIC_URL"]  # set by us, not by you: look past it to your settings
+    s = load_settings()
+    if found and quick and phone and s.public_url:
+        tunnel.stop(found[0])  # you've set up an address of your own since it started: switch to that
+        found = None
     if found:
         os.environ["PARLEY_PUBLIC_URL"] = found[1]
         return found[0]
-    if not phone or os.environ.get("PARLEY_PUBLIC_URL"):
-        return 0  # no phone mode, or an https address of your own (Tailscale, a named tunnel)
+    if s.public_url:
+        os.environ["PARLEY_PUBLIC_URL"] = s.public_url  # from ~/.parley/.env too, so the server sees it
+    if not phone:
+        return 0
+    if s.tunnel_token:
+        if not s.public_url:
+            raise tunnel.TunnelError(
+                "PARLEY_TUNNEL_TOKEN is set but PARLEY_PUBLIC_URL isn't. Set it to the address you routed "
+                "to the tunnel, like https://parley.example.com"
+            )
+        return tunnel.start_named(s.tunnel_token, s.public_url, HOME_DIR / "tunnel.log")
+    if s.public_url:
+        return 0
     pid, url = tunnel.start(port, HOME_DIR / "tunnel.log")
     os.environ["PARLEY_PUBLIC_URL"] = url
     return pid
+
+
+def keep_tunnel(pid: int) -> int:
+    """A named tunnel that stopped comes back at the same address. A quick one can't: its address dies with it."""
+    if not pid or tunnel.alive(pid):
+        return pid
+    s = load_settings()
+    if s.tunnel_token and s.public_url:
+        say("  ! The phone tunnel stopped; starting it again", "y")
+        try:
+            return tunnel.start_named(s.tunnel_token, s.public_url, HOME_DIR / "tunnel.log")
+        except tunnel.TunnelError as e:
+            say(f"  ! {e}", "r")
+            return pid  # try again on the next check
+    say("  ! The phone tunnel stopped. Restart Parley for a new address, then pair the phone again.", "r")
+    tunnel.stop(pid)
+    return 0
 
 
 def show_pairing(port: int) -> bool:
@@ -308,6 +349,13 @@ def cmd_doctor(_: argparse.Namespace) -> int:
         ),
         ("Node / npm", bool(shutil.which("npm")), "Node 20+ to build the web app"),
         ("cloudflared (phone)", bool(shutil.which("cloudflared")), "optional, for `parley up --phone`: brew install cloudflared"),
+        (
+            "Phone address",
+            bool(s.public_url),
+            "a new quick-tunnel address each start. For a fixed one: PARLEY_TUNNEL_TOKEN and PARLEY_PUBLIC_URL (README)"
+            if not s.tunnel_token
+            else "PARLEY_TUNNEL_TOKEN needs PARLEY_PUBLIC_URL, the address you routed to the tunnel",
+        ),
         ("Viktor via Slack", s.has_viktor, "optional: SLACK_BOT_TOKEN, VIKTOR_USER_ID, PARLEY_SLACK_CHANNEL"),
     ]
     for name, ok, hint in rows:
@@ -328,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument(
         "--phone",
         action="store_true",
-        help="an https address for your phone (Cloudflare quick tunnel) and a QR code to pair it",
+        help="an https address for your phone (a Cloudflare tunnel) and a QR code to pair it",
     )
     up.add_argument("--no-browser", action="store_true")
     up.add_argument("--rebuild", action="store_true", help="rebuild the web app")

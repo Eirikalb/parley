@@ -64,6 +64,8 @@ class Settings:
     discover_limit: int = 24
     demo: bool = False
     phone: bool = False  # an https address and pairing for phones, like `parley up --phone`
+    public_url: str = ""  # an https address of your own for the phone; with tunnel_token, the named tunnel's
+    tunnel_token: str = ""  # a named Cloudflare tunnel's token: a stable phone address instead of a quick tunnel
     # A request to a session Parley drives must end in a pull request or a file to review, on screen, by then.
     deliver_nudge_s: int = 4 * 60
     deliver_deadline_s: int = 5 * 60
@@ -116,6 +118,8 @@ def load_settings() -> Settings:
     s.deliver_nudge_s = int(env.get("PARLEY_DELIVER_NUDGE_S", max(0, s.deliver_deadline_s - 60)))
     s.demo = _bool(env.get("PARLEY_DEMO"))
     s.phone = _bool(env.get("PARLEY_PHONE"))
+    s.public_url = env.get("PARLEY_PUBLIC_URL", "").strip().rstrip("/")
+    s.tunnel_token = env.get("PARLEY_TUNNEL_TOKEN", "").strip()
     s.slack_bot_token = env.get("SLACK_BOT_TOKEN", "")
     s.viktor_user_id = env.get("VIKTOR_USER_ID", "")
     s.slack_channel = env.get("PARLEY_SLACK_CHANNEL", "")

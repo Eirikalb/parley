@@ -110,9 +110,28 @@ Parley opens a [Cloudflare quick tunnel](https://developers.cloudflare.com/cloud
 - **Away from home:** the page works anywhere, but the audio needs a path to LiveKit. Use [LiveKit Cloud](https://cloud.livekit.io) (free tier; set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`), or put the Mac and the phone on the same [Tailscale](https://tailscale.com) network.
 - **Install it** (Chrome on Android: ⋮ menu, then Install app or Add to Home screen) for a full-screen app with its own icon. It shares Chrome's sign-in, so pair in Chrome first. Built and checked for Android; iPhone is untested.
 - **When the line drops** (Wi-Fi to cellular, a lock screen, an app switch, a Parley restart), the call reconnects by itself and says so on screen. Coming back to the page rejoins at once. On Android the call keeps going with the screen off or in another app, so you can talk on a walk with the phone in your pocket. A headset's play/pause button, or the media notification's, mutes and unmutes. To keep the screen on as well, use More. The back button asks before leaving the call. If the phone pauses the microphone, Parley says so and offers to turn it back on.
-- **Your own https address** (a named Cloudflare tunnel, `tailscale serve --bg 7600`, Caddy): set `PARLEY_PUBLIC_URL` to it and start Parley with `--phone`. The same pairing rules apply.
+- **A permanent address:** the quick tunnel's address changes whenever Parley fully stops, and Chrome ties the pairing, the installed app and the microphone permission to the address, so each new one means doing those again. A named Cloudflare tunnel on your own domain keeps one address for good (below). Any other https address of your own works too (`tailscale serve --bg 7600`, Caddy, a tunnel you run as a service): set `PARLEY_PUBLIC_URL` to it. The same pairing rules apply.
 
 What the tunnel exposes: the address is public, but behind it there is only the web app's static code. Every API call, the live updates and the call's signalling answer `401` until the device is paired. A pairing link works once, for 10 minutes. A paired device keeps an HttpOnly cookie, and `parley phone --forget` unpairs every device. Requests that come through a tunnel or proxy never count as local, whatever address they appear to come from.
+
+### A permanent address: a named Cloudflare tunnel
+
+Free. It needs a domain whose DNS is on Cloudflare.
+
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com), go to **Networking** > **Tunnels** and select **Create a tunnel**. Name it `parley`.
+2. Cloudflare shows an install command with a long token in it, starting `eyJ`. Copy the token. Don't run the command: Parley runs the tunnel itself.
+3. In the tunnel's **Routes** tab, select **Add route**, then **Published application**. Pick a subdomain (say `parley`) and your domain, and set the **Service URL** to `http://127.0.0.1:7600` (or your `PARLEY_PORT`).
+4. Add three lines to `~/.parley/.env`:
+   ```bash
+   PARLEY_PHONE=1
+   PARLEY_PUBLIC_URL=https://parley.example.com
+   PARLEY_TUNNEL_TOKEN=eyJ…
+   ```
+5. Restart Parley (a copy running with `--follow` switches at its next restart). It prints the new address and a QR code. Pair the phone and install the app from the new address. You won't need to again.
+
+The tunnel starts and stops with Parley, stays up across `--follow` restarts, and starts again if it stops. A bad token stops `parley up` with Cloudflare's reason. Anyone with the token can run your tunnel, so keep it in `~/.parley/.env` only. Parley hands it to `cloudflared` in the environment, never on the command line, where other users of the Mac could see it.
+
+What it exposes is the same as the quick tunnel: nothing answers until a device is paired. The difference is that the address is permanent, so it can be found and tried over time. To add a login in front of it, create a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/configure-apps/self-hosted-public-app/) application for the hostname that allows only your email, with a long session (a month) so a call never meets the login screen.
 
 ## Collaboration and safety
 
@@ -136,7 +155,8 @@ Keys pasted into the browser go to `~/.parley/.env`, never into the repository. 
 | `PARLEY_SILENCE_MS` | `900` | How long a pause ends your turn. Longer means fewer cut-offs while you think |
 | `PARLEY_DELIVER_S` | `300` | Every request ends in a pull request or a file to review, on screen, within this many seconds. The session is told to wrap up a minute before |
 | `PARLEY_PHONE` | | `1` is the same as `parley up --phone`. In `~/.parley/.env`, a copy running with `--follow` turns it on at its next restart |
-| `PARLEY_PUBLIC_URL` | | An https address of your own in front of Parley, used for phone pairing instead of a quick tunnel |
+| `PARLEY_PUBLIC_URL` | | An https address of your own in front of Parley, used for phone pairing instead of a quick tunnel. With `PARLEY_TUNNEL_TOKEN`, the address routed to that tunnel |
+| `PARLEY_TUNNEL_TOKEN` | | A named Cloudflare tunnel's token: Parley runs that tunnel for the phone, at a permanent address. Keep it in `~/.parley/.env` |
 | `PARLEY_FOLLOW` | | A branch to follow, e.g. `origin/main`: whatever merges there goes live within a minute (same as `parley up --follow`) |
 | `PARLEY_PERMISSION_MODE` | `default` | `default` (ask for edits and commands), `acceptEdits`, `bypassPermissions` |
 | `LIVEKIT_URL` / `_API_KEY` / `_API_SECRET` | local dev server | LiveKit Cloud works too |
