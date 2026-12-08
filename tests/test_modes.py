@@ -187,3 +187,29 @@ def test_the_server_gives_the_thread_and_closer_looks():
 def test_nothing_unrelated_breaks_into_the_deep_discussion():
     r = asyncio.run(run("desk", seed=7))
     assert [s for s in r.spoken if s.during_discussion and not s.related] == []
+
+
+# ------------------------------------------------------------------ leaks found in the 2026-12-08 call
+def test_listing_sessions_while_deep_gives_names_to_route_by_not_news_to_brief():
+    # In the call, list_sessions while deep returned "Needs the human: 4" with every waiting report, and Parley
+    # went on to brief the Firebase report in the middle of the sync-to-async discussion.
+    a, _ = agent()
+    a.api.sessions = [
+        {"id": "s_auth", "title": "Auth cookies", "status": "working", "status_reason": ""},
+        {"id": "s_fb", "title": "Firebase to Go", "repo": "prototype", "status": "waiting", "attention": 1.0,
+         "status_reason": "returned a result", "last_user": "Research the migration"},
+    ]
+    at_desk = asyncio.run(a.list_sessions(None))
+    assert "Needs the human: 1" in at_desk
+    asyncio.run(a.go_deep(None, "auth"))
+    out = asyncio.run(a.list_sessions(None))
+    assert "Firebase to Go (prototype) | id s_fb" in out and "routing only" in out
+    assert "Needs the human" not in out and "returned a result" not in out and "Research the migration" not in out
+    assert "Auth cookies (" not in out  # the session under discussion isn't listed as an other
+
+
+def test_going_deep_tells_the_model_to_drop_what_it_heard_at_the_desk():
+    a, _ = agent()
+    out = asyncio.run(a.go_deep(None, "auth"))
+    assert "say nothing about any other session" in out and "earlier in this call" in out
+    assert "what you heard or briefed at the desk before going deep" in instructions("direct")
