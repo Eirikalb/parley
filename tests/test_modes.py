@@ -183,6 +183,24 @@ def test_the_server_gives_the_thread_and_closer_looks():
     asyncio.run(go())
 
 
+def test_listing_sessions_while_deep_shows_only_the_one_under_discussion():
+    a, _ = agent()
+    a.api.sessions = [
+        {"id": "s_auth", "title": "Auth cookies", "status": "working", "status_reason": "", "attention": 0.1},
+        {"id": "s_fire", "title": "Firebase to Go", "status": "waiting", "status_reason": "", "attention": 1.0,
+         "pending_approval": {"tool": "Bash", "summary": "Bash: deploy"}},
+    ]
+    assert "Firebase to Go" in asyncio.run(a.list_sessions(None))  # at the desk: everything
+    asyncio.run(a.go_deep(None, "auth"))
+    out = asyncio.run(a.list_sessions(None))
+    assert "Auth cookies" in out and "Firebase" not in out and "deploy" not in out
+    assert "1 other session is held until step_back" in out
+
+
+def test_the_persona_says_to_ask_before_answering_about_another_session_while_deep():
+    assert "step back to the desk, or switch to that one?" in instructions("direct")
+
+
 # ------------------------------------------------------------------ a busy call with a deep discussion
 def test_nothing_unrelated_breaks_into_the_deep_discussion():
     r = asyncio.run(run("desk", seed=7))
