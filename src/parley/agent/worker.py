@@ -196,6 +196,20 @@ def agenda(sessions: list[dict], memory: dict[str, str] | None = None) -> str:
     return "\n".join(out)
 
 
+def roster(sessions: list[dict], focus_id: str, focus_title: str) -> str:
+    """What list_sessions shows in deep mode: names to route by, nothing to brief. No statuses, no news, no memory,
+    so the voice model has nothing about other sessions to volunteer."""
+    others = [s for s in sessions if s["id"] != focus_id]
+    lines = "\n".join(
+        f"- {s['title']}" + (f" ({s['repo']})" if s.get("repo") else "") + f" | id {s['id']}" for s in others
+    )
+    return (
+        f"You are deep on {focus_title}. These are the other sessions, for routing only: use one only if the human "
+        "named it. Don't mention them, their status, or that anything is waiting; that is held until step_back.\n"
+        + (lines or "(none)")
+    )
+
+
 def repo_cwd(sessions: list[dict], name: str) -> str | None:
     """Where a repository known by `name` is checked out. A worktree answers to its own name; its repository's
     name means the main checkout, even when only its worktrees have sessions."""
@@ -232,6 +246,8 @@ class ParleyAgent(Agent):
         sessions = await self.api.get("/api/sessions")
         if not sessions:
             return "No coding sessions found."
+        if self.convo.mode == "deep":
+            return roster(sessions, self.convo.focus_id, self.convo.focus_title)
         return agenda(sessions, await self._memory())
 
     async def _memory(self) -> dict[str, str]:
@@ -515,7 +531,10 @@ class ParleyAgent(Agent):
         return (
             f"Deep mode on {s['title']}. {lead}, then pick up the human's question from what follows. Think with "
             "them: the real problem, the options and their trade-offs, what you'd do and how sure you are. Use dig "
-            "for the full diff, a file or the transcript. Stay on this session until they step back.\n\n"
+            "for the full diff, a file or the transcript. Stay on this session until they step back. From here on, "
+            "say nothing about any other session: not news you heard or briefed earlier in this call, not what is "
+            "waiting, not what a tool shows you about them. If the human asks about another session, answer just "
+            "that, then come back here.\n\n"
             + data["text"]
         )
 
