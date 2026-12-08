@@ -491,8 +491,8 @@ class ParleyAgent(Agent):
 
     @function_tool()
     async def go_deep(self, context: RunContext, session: str) -> str:
-        """Switch to deep mode: a technical discussion about one session. Call it as soon as the human wants to work
-        through one session's problem with you. Returns that session's real context (what it was asked, what it
+        """Switch to deep mode: a technical discussion about one session. Call it only when the human asked to go deep
+        on a session, or said yes when you asked; never switch on a guess. Returns that session's real context (what it was asked, what it
         did, what it said, its uncommitted changes). Everything about other sessions is held until step_back.
 
         Args:
@@ -541,7 +541,8 @@ class ParleyAgent(Agent):
     @function_tool()
     async def step_back(self, context: RunContext) -> str:
         """Leave deep mode and go back to the desk: brief updates across all sessions. Call it when the human says
-        "step back", "back to the desk", "zoom out", "what else is there", or wraps up the discussion."""
+        "step back", "back to the desk", "zoom out", "what else is there", or said yes when you asked whether to
+        step back; never on a guess."""
         was = self.convo.focus_title
         await self.set_mode("desk")
         items = self.desk.held()

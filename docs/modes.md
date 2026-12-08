@@ -1,6 +1,6 @@
 # Two modes: the desk and deep
 
-Parley is always in one of two modes. It says so when it switches, and the call dock shows it.
+Parley is always in one of two modes. It never switches on a guess: it switches when you ask for it, and otherwise asks first. It says so when it switches, and the call dock shows it.
 
 **The desk** (the default) is for triaging and managing many agents: be brief, be brilliant, be gone. Parley says how many things need you, briefs the most urgent one, asks one question, and gets out of the way. Background news comes in on the budget described in [interruptions.md](interruptions.md).
 
@@ -10,9 +10,9 @@ Parley is always in one of two modes. It says so when it switches, and the call 
 
 | | by voice | on screen |
 |---|---|---|
-| go deep | "let's dig into the auth session", "go deep on the flaky test", "walk me through what billing is doing", or start a technical back-and-forth about one session | the chip reads **Deep · session title** |
-| switch session | "now let's look at billing" | the title changes |
-| step back | "step back", "back to the desk", "zoom out", "what else is there?" | click the chip |
+| go deep | "let's dig into the auth session", "go deep on the flaky test", "walk me through what billing is doing". Start a technical back-and-forth instead and Parley asks "Want to go deep on billing?" first | the chip reads **Deep · session title** |
+| switch session | "go deep on billing instead" (just mentioning billing gets a question first) | the title changes |
+| step back | "step back", "back to the desk", "zoom out", "what else is there?". If you only seem done, or change the subject, Parley asks "Back to the desk?" first | click the chip |
 
 Going deep, Parley says something like "Going deep on the auth session; I'll hold everything else." Stepping back, it says "Back at the desk", then briefs what came in meanwhile and what still needs you, the desk way. The chip shows how many items are held, so you can decide when to step back.
 

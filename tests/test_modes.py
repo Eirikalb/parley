@@ -129,6 +129,12 @@ def test_the_persona_names_both_modes_and_the_switch():
     assert "Be brief, be brilliant, be gone" in text
 
 
+def test_the_persona_asks_before_switching_modes_on_a_guess():
+    text = instructions("direct")
+    assert "Never switch modes on a guess" in text
+    assert "Want to go deep on" in text and "Back to the desk?" in text
+
+
 # ------------------------------------------------------------------ the thread
 def ev(kind, text, by=""):
     return SessionEvent(session_id="s", kind=kind, text=text, by=by)
