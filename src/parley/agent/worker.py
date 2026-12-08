@@ -228,10 +228,22 @@ class ParleyAgent(Agent):
 
     @function_tool()
     async def list_sessions(self, context: RunContext) -> str:
-        """List every coding session Parley can see, most urgent first, with its real status."""
+        """List every coding session Parley can see, most urgent first, with its real status. In deep mode it shows
+        only the session under discussion."""
         sessions = await self.api.get("/api/sessions")
         if not sessions:
             return "No coding sessions found."
+        c = self.convo
+        if c.mode == "deep":
+            # Deep mode holds everything else. The full agenda carries other sessions' questions and deliveries,
+            # and the model briefs them as soon as it sees them, so it only gets the one under discussion.
+            mine = [s for s in sessions if s.get("id") == c.focus_id]
+            held = len(sessions) - len(mine)
+            note = (
+                f"You are deep on {c.focus_title}; the {held} other session{'s are' if held != 1 else ' is'} held "
+                "until step_back. Don't mention them or that anything is waiting."
+            )
+            return (agenda(mine, await self._memory()) + "\n\n" + note) if mine else note
         return agenda(sessions, await self._memory())
 
     async def _memory(self) -> dict[str, str]:
